@@ -29,6 +29,39 @@ export function safePath(relPath) {
   return abs;
 }
 
+// safePath only looks at the TEXT of the path. A symlink inside the project (e.g. one the
+// user's code or an npm script created: app/evil → /etc) would still lead outside.
+// So also follow the real path on disk:
+//   - the nearest folder that exists on the way to the target must really be inside the project
+//   - the target itself must not be a symlink (unless allowSymlink: delete removes the link only)
+let rootReal = null; // realpath of PROJECT_DIR, cached (the folder never moves while we run)
+
+async function nearestExistingRealDir(abs) {
+  let dir = path.dirname(abs);
+  for (;;) {
+    try {
+      return await fs.realpath(dir);
+    } catch (err) {
+      if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+      dir = path.dirname(dir); // not created yet → check its parent
+    }
+  }
+}
+
+export async function realSafePath(relPath, { allowSymlink = false } = {}) {
+  const abs = safePath(relPath);
+  rootReal ??= await fs.realpath(PROJECT_DIR);
+  const real = await nearestExistingRealDir(abs);
+  if (real !== rootReal && !real.startsWith(rootReal + path.sep)) {
+    throw new Error(`path escapes workspace through a symlink: ${relPath}`);
+  }
+  if (!allowSymlink) {
+    const st = await fs.lstat(abs).catch(() => null);
+    if (st?.isSymbolicLink()) throw new Error(`symlinks are not allowed: ${relPath}`);
+  }
+  return abs;
+}
+
 const toRel = (abs) => path.relative(PROJECT_DIR, abs).split(path.sep).join("/");
 
 // File routes need the project to exist (it is cloned from the bundle at startup)
@@ -43,7 +76,7 @@ fsRoutes.use(["/files", "/tree", "/rename"], (req, res, next) => {
 fsRoutes.get("/files", async (req, res) => {
   let abs;
   try {
-    abs = safePath(req.query.path);
+    abs = await realSafePath(req.query.path);
   } catch (err) {
     return res.status(400).json({ ok: false, error: err.message });
   }
@@ -61,7 +94,7 @@ fsRoutes.get("/tree", async (req, res) => {
   let root = PROJECT_DIR;
   if (req.query.path) {
     try {
-      root = safePath(req.query.path);
+      root = await realSafePath(req.query.path); // the walk itself skips symlinks
     } catch (err) {
       return res.status(400).json({ ok: false, error: err.message });
     }
@@ -98,7 +131,7 @@ fsRoutes.put("/files", async (req, res) => {
   try {
     for (const f of files) {
       if (typeof f.content !== "string") throw new Error(`content must be a string: ${f.path}`);
-      targets.push([safePath(f.path), f.content]);
+      targets.push([await realSafePath(f.path), f.content]);
     }
   } catch (err) {
     return res.status(400).json({ ok: false, error: err.message });
@@ -120,9 +153,10 @@ fsRoutes.delete("/files", async (req, res) => {
   }
 
   // check every path first — reject the whole batch if any is invalid
-  let targets;
+  // A symlink may be deleted: fs.rm removes the link itself, never what it points to.
+  const targets = [];
   try {
-    targets = paths.map((p) => safePath(p));
+    for (const p of paths) targets.push(await realSafePath(p, { allowSymlink: true }));
   } catch (err) {
     return res.status(400).json({ ok: false, error: err.message });
   }
@@ -130,7 +164,7 @@ fsRoutes.delete("/files", async (req, res) => {
   const deleted = [];
   const notFound = [];
   for (const abs of targets) {
-    const exists = await fs.stat(abs).catch(() => null);
+    const exists = await fs.lstat(abs).catch(() => null); // lstat: a dangling link still counts
     if (!exists) { notFound.push(toRel(abs)); continue; }
     await fs.rm(abs, { recursive: true, force: true });
     deleted.push(toRel(abs));
@@ -149,8 +183,8 @@ fsRoutes.post("/rename", async (req, res) => {
 
   let src, dest;
   try {
-    src = safePath(from);
-    dest = safePath(to);
+    src = await realSafePath(from);
+    dest = await realSafePath(to);
   } catch (err) {
     return res.status(400).json({ ok: false, error: err.message });
   }
