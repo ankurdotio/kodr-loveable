@@ -165,6 +165,11 @@ fsRoutes.post("/rename", async (req, res) => {
   }
 
   const destStat = await fs.stat(dest).catch(() => null);
+  // Replacing a folder that contains the source (lib/a → lib) would delete the source
+  // together with the folder before it is moved. Check before any fs.rm.
+  if (destStat?.isDirectory() && src.startsWith(dest + path.sep)) {
+    return res.status(400).json({ ok: false, error: `cannot replace a folder that contains the source: ${from} → ${to}` });
+  }
   if (destStat) {
     if (!overwrite) {
       return res.status(409).json({ ok: false, error: `already exists: ${to} (send overwrite: true to replace it)` });
