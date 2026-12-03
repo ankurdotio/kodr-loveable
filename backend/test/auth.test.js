@@ -37,6 +37,7 @@ before(async () => {
   process.env.MONGODB_URI = database.getUri();
   process.env.ACCESS_TOKEN_SECRET = randomBytes(48).toString('hex');
   process.env.REFRESH_TOKEN_SECRET = randomBytes(48).toString('hex');
+  process.env.PREVIEW_TOKEN_SECRET = randomBytes(48).toString('hex');
   ({ app } = await import('../src/app.js'));
   const { connectDB } = await import('../src/config/db.js');
   await connectDB();

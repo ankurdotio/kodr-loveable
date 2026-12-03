@@ -5,6 +5,18 @@ function failure(error) {
   return { message: error.message, status: error.status || 0, errors: error.errors || [] };
 }
 
+let inflightRefresh = null;
+
+/** Deduplicates concurrent refresh-token requests so parallel 401 retries never race rotation. */
+export function refreshAuthSession() {
+  if (!inflightRefresh) {
+    inflightRefresh = authApi.refresh().finally(() => {
+      inflightRefresh = null;
+    });
+  }
+  return inflightRefresh;
+}
+
 export const restoreSession = createAsyncThunk('auth/restoreSession', async (_, { rejectWithValue }) => {
   try {
     return await authApi.refresh();
@@ -50,7 +62,7 @@ export const loadProfile = createAsyncThunk('auth/loadProfile', async (_, { getS
       return { ...data, accessToken };
     } catch (error) {
       if (error.status !== 401) throw error;
-      const refreshed = await authApi.refresh();
+      const refreshed = await refreshAuthSession();
       const data = await authApi.me(refreshed.accessToken);
       return { ...data, accessToken: refreshed.accessToken };
     }

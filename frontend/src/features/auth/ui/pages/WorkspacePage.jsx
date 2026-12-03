@@ -1,8 +1,9 @@
-import { FolderOpen, LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
+import { LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Link } from 'react-router';
 import { useAuth } from '../../hook/useAuth.js';
 import { PageShell } from '../../../../shared/ui/PageShell.jsx';
-import { GeometricArt } from '../../../../shared/ui/GeometricArt.jsx';
 import { AuthFeedback } from '../components/AuthFeedback.jsx';
+import { ProjectsPanel } from '../../../projects/ui/components/ProjectsPanel.jsx';
 
 export function WorkspacePage() {
   const { user, logout, refreshProfile, busy, pendingOperation, error, notice } = useAuth();
@@ -25,15 +26,14 @@ export function WorkspacePage() {
         </div>
         <AuthFeedback error={error} notice={notice} />
         <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
-          <section className="flex min-h-96 flex-col items-center justify-center rounded-xl border border-line bg-white px-6 py-12 text-center" aria-labelledby="projects-title">
-            <GeometricArt className="mb-8 w-56" />
-            <div className="mb-3 flex items-center gap-2 text-xs text-muted"><FolderOpen size={15} /> A SPACE FOR YOUR IDEAS</div>
-            <h2 id="projects-title" className="font-editorial text-3xl">Something good starts here.</h2>
-            <p className="mt-3 max-w-sm text-sm leading-6 text-muted">
-              Your account is ready. Website creation and live previews aren&apos;t available in this version yet.
-            </p>
-            <span className="mt-6 rounded-md bg-cream px-3 py-1.5 text-xs text-muted">Website builder · Coming later</span>
-          </section>
+          <div className="space-y-4">
+            <ProjectsPanel />
+            <div className="text-right">
+              <Link to="/projects" className="text-xs font-medium text-brand hover:underline">
+                Open dedicated projects view
+              </Link>
+            </div>
+          </div>
           <aside className="self-start rounded-xl border border-line bg-white p-7" aria-labelledby="account-title">
             <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-full bg-cream text-lg font-medium text-brand" aria-hidden="true">
               {user.name.slice(0, 1).toUpperCase()}

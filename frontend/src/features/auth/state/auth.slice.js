@@ -28,6 +28,9 @@ const authSlice = createSlice({
       storeSession(state, null);
       state.error = null;
     },
+    sessionRefreshed(state, action) {
+      storeSession(state, action.payload);
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -72,5 +75,5 @@ const authSlice = createSlice({
   },
 });
 
-export const { clearFeedback, continueWithoutSession } = authSlice.actions;
+export const { clearFeedback, continueWithoutSession, sessionRefreshed } = authSlice.actions;
 export default authSlice.reducer;

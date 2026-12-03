@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authRoutes } from './auth.routes.js';
+import { projectRoutes } from './project.routes.js';
 
 /** Versioned application routes. */
 export const routes = Router();
@@ -11,3 +12,4 @@ routes.get('/health', (req, res) => {
 
 
 routes.use('/auth', authRoutes);
+routes.use('/projects', projectRoutes);

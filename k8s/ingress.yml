@@ -1,18 +1,48 @@
+
 apiVersion: networking.k8s.io/v1
 kind: Ingress
+
 metadata:
   name: loveable-ingress
   labels:
     app.kubernetes.io/name: loveable-ingress
+
 spec:
   ingressClassName: nginx
+
   rules:
-   - http:
-      paths:
-      - pathType: Prefix
-        path: "/"
-        backend:
-          service:
-            name: main-server-service
-            port: 
-              number: 80
+    # Main application / API
+    - host: app.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: main-server-service
+                port:
+                  number: 80
+
+    # Generated project previews
+    - host: "*.preview.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: router-service
+                port:
+                  number: 80
+
+    # Generated project file system APIs
+    - host: "*.fs.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: router-service
+                port:
+                  number: 80

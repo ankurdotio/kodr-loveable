@@ -4,6 +4,7 @@ import { env } from '../config/env.js';
 import { AppError } from './AppError.js';
 
 const options = { algorithm: 'HS256', issuer: 'kodr', audience: 'kodr-web' };
+const previewOptions = { algorithm: 'HS256', issuer: 'kodr', audience: 'kodr-preview' };
 
 /**
  * Issue unique access and refresh tokens, including for same-second rotations.
@@ -36,6 +37,37 @@ export function verifyToken(token, kind) {
   if (typeof payload !== 'object' || !/^[a-f0-9]{24}$/i.test(payload.id || '') ||
       typeof payload.email !== 'string') {
     throw new AppError(401, 'Invalid session');
+  }
+  return payload;
+}
+
+/**
+ * Issue a short-lived project-scoped preview JWT signed with PREVIEW_TOKEN_SECRET.
+ * @param {{ userId: string, projectId: string }} subject Token subject and project scope.
+ * @returns {{ token: string, expiresIn: number }} Signed preview token and TTL in seconds.
+ */
+export function issuePreviewToken({ userId, projectId }) {
+  const expiresIn = env.previewTokenTtlSeconds;
+  const token = jwt.sign(
+    { sub: String(userId), projectId: String(projectId) },
+    env.previewTokenSecret,
+    { ...previewOptions, expiresIn, jwtid: randomUUID() }
+  );
+  return { token, expiresIn };
+}
+
+/**
+ * Verify a project-scoped preview JWT signature, expiry, issuer, and claims.
+ * @param {string} token Encoded preview JWT.
+ * @returns {{ sub: string, projectId: string, exp: number, iat: number }} Verified claims.
+ */
+export function verifyPreviewToken(token) {
+  const payload = jwt.verify(token, env.previewTokenSecret, {
+    algorithms: ['HS256'], issuer: previewOptions.issuer, audience: previewOptions.audience,
+  });
+  if (typeof payload !== 'object' || !/^[a-f0-9]{24}$/i.test(payload.sub || '') ||
+      !/^[a-f0-9]{24}$/i.test(payload.projectId || '')) {
+    throw new AppError(401, 'Invalid preview token');
   }
   return payload;
 }

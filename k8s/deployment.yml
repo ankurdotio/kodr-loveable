@@ -45,6 +45,12 @@ spec:
         envFrom:  
           - secretRef:
               name: main-server-secret
+        env:
+          - name: PREVIEW_TOKEN_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: preview-auth-secret
+                key: PREVIEW_TOKEN_SECRET
         ports:
         - containerPort:  3000
           name:  main-server

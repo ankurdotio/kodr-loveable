@@ -1,0 +1,16 @@
+{
+  "name": "@kodr/sync-container",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Kubernetes initContainer and sidecar for hydrating and syncing Git repo.bundle with AWS S3",
+  "scripts": {
+    "hydrate": "node src/hydrate.js",
+    "start": "node src/uploader.js",
+    "upload-default": "node src/upload-default-bundle.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.900.0"
+  }
+}
