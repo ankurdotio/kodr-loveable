@@ -19,6 +19,12 @@ export const CONTROL_PORT = Number(process.env.CONTROL_PORT || 8357);
 // { projectId: <this pod's project>, aud: "kodr-preview" } and an expiry.
 export const PROJECT_ID = process.env.PROJECT_ID || "";
 export const TOKEN_SECRET = process.env.PREVIEW_TOKEN_SECRET || "";
+// Keep the secret only in this module: remove it from process.env so it is NOT inherited by
+// child processes (next dev runs the user's own code; npm runs install scripts; git runs hooks).
+// Anyone holding this secret could sign tokens for every project.
+// Note: /proc/<pid>/environ of this process still shows the original value to code running
+// as the same user, so this is a first step, not the full fix.
+delete process.env.PREVIEW_TOKEN_SECRET;
 export const TOKEN_AUDIENCE = "kodr-preview";
 // Only for local development: AUTH_DISABLED=1 turns the token check off.
 export const AUTH_DISABLED = process.env.AUTH_DISABLED === "1";

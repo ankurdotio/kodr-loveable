@@ -153,7 +153,8 @@ One commit = one finished user request, not one per file, so the history reads l
 pods/
 ├── server/               The mini HTTP server (Node.js + Express 5, JavaScript ES modules)
 │   ├── server.js         Core: prepare project, start/supervise next dev, /health, shutdown
-│   ├── config.js         Paths and ports (read from environment variables)
+│   ├── config.js         Paths, ports and auth settings (read from environment variables)
+│   ├── .env.example      Local settings template (copy to .env, which git ignores)
 │   ├── lib/
 │   │   ├── auth.js       Token check (JWT) and CORS for port 8357
 │   │   ├── git.js        Runs git safely, writes the bundle atomically, one git operation at a time
@@ -219,7 +220,7 @@ const token = jwt.sign({ projectId }, process.env.PREVIEW_TOKEN_SECRET, {
   algorithm: "HS256", audience: "kodr-preview", expiresIn: "1h",
 });
 ```
-For testing by hand: `PREVIEW_TOKEN_SECRET=<secret> node pods/server/scripts/make-token.js <projectId> 1h`
+For testing by hand, from `pods/server`: `npm run token <projectId> [expiresIn]` (reads the secret from `.env`), or `PREVIEW_TOKEN_SECRET=<secret> node scripts/make-token.js <projectId> 1h`.
 
 | Problem | Response |
 |---|---|
@@ -306,7 +307,7 @@ curl -X PUT localhost:8357/api/fs/files -H "Content-Type: application/json" \
 ```json
 { "ok": true, "written": ["app/page.js"] }
 ```
-Folders are created as needed (`app/about/page.js` creates `app/about/`). **All-or-nothing:** if any file in the batch is invalid, nothing is written.
+Folders are created as needed (`app/about/page.js` creates `app/about/`). **All-or-nothing check:** if any file in the batch has a bad path or non-string content, nothing is written (`400`). An error while writing (for example, the path is an existing folder) returns `500`, and files earlier in the batch may already be written.
 
 #### `POST /api/fs/rename`
 Rename or move one file or a whole folder, in one step.
@@ -365,7 +366,7 @@ curl -X POST localhost:8357/api/cli/exec -H "Content-Type: application/json" \
 
 Allowed flags: `-D`, `--save-dev`, `-E`, `--save-exact`, `-S`, `--save`, `--no-audit`, `--no-fund`, `--depth=0`, `--json`, `--legacy-peer-deps`.
 
-**Not allowed** (returns `400` with the reason): any other program (`rm`, `node`, `sh`, …), other npm sub-commands (`publish`, `exec`, …), `npm run dev` / `start` (next dev is already running on 3000), packages from paths, URLs or git (`../x`, `git+https://…`), and anything containing shell characters (`;`, `&&`, `|`).
+**Not allowed** (returns `400` with the reason): any other program (`rm`, `node`, `sh`, …), other npm sub-commands (`publish`, `exec`, …), `npm run dev` / `start` (next dev is already running on 3000), packages from paths, URLs or git (`../x`, `git+https://…`), and package names containing characters such as `;`, `&` or `:`. Version ranges may contain spaces and `|` (`react@"^18 || ^19"`); that is safe because no shell is ever used.
 
 **Result**
 - `ok` is `true` only if the command exited with code 0 and didn't time out. A failing command still returns HTTP 200 with `ok: false`, its `exitCode` and `stderr`, so the AI can read the error.
@@ -383,7 +384,7 @@ Allowed flags: `-D`, `--save-dev`, `-E`, `--save-exact`, `-S`, `--save`, `--no-a
 
 ## 6. Configuration
 
-Set with environment variables. The Docker image and `pod.yml` already set them.
+Set with environment variables. The Docker image and `pod.yml` already set them. For running locally with Node, put them in `pods/server/.env` (copy `.env.example`); `npm start` loads it with Node's built-in `--env-file` flag (Node 20.6+), so no `dotenv` package is needed. `.env` is ignored by git; never commit a real secret.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -397,6 +398,8 @@ Set with environment variables. The Docker image and `pod.yml` already set them.
 | `AUTH_DISABLED` | unset | `1` turns the token check off. **Local development only.** |
 
 The server **refuses to start** without `PROJECT_ID` and a valid `PREVIEW_TOKEN_SECRET`, unless `AUTH_DISABLED=1`. A forgotten setting can never leave the API open by accident.
+
+After reading `PREVIEW_TOKEN_SECRET`, `config.js` **removes it from `process.env`**, so `next dev`, `npm` and `git` (and anything they run) do not inherit it. See section 10.
 
 ---
 
@@ -413,17 +416,26 @@ All commands start from the **repo root** (the folder containing `backend/`, `fr
 ```bash
 # 1. Get the template bundle (section 9) → pods/.dist/repo.bundle
 
-# 2. Make two test folders standing in for the two volumes,
-#    and put the bundle where the sync init container would
-mkdir -p ~/kodr-test/workspace ~/kodr-test/sync
-cp pods/.dist/repo.bundle ~/kodr-test/sync/
+# 2. Put the bundle where the sync init container would. pods/.dist/ (ignored by git)
+#    stands in for the two volumes: .dist/sync and .dist/workspace
+mkdir -p pods/.dist/sync
+cp pods/.dist/repo.bundle pods/.dist/sync/
 
-# 3. Install the server's packages and start it
+# 3. Create your local settings: copy the template, then set PREVIEW_TOKEN_SECRET
+#    to a random value, e.g. the output of: openssl rand -hex 32
 cd pods/server
+cp .env.example .env
+
+# 4. Install the server's packages and start it (npm start loads .env)
 npm install
-AUTH_DISABLED=1 WORKSPACE=~/kodr-test/workspace SYNC_DIR=~/kodr-test/sync node server.js
+npm start
 ```
-`AUTH_DISABLED=1` skips the token check so the walkthrough curls work as written. To test with auth instead, start it with `PROJECT_ID=test PREVIEW_TOKEN_SECRET=<32+ chars>` and create a token with `scripts/make-token.js`.
+The server runs with auth on, so every `/api` request needs a token. Create one in a second terminal (from `pods/server`) and send it with each request:
+```bash
+TOKEN=$(npm run -s token test)
+curl -H "Authorization: Bearer $TOKEN" localhost:8357/api/fs/tree
+```
+To skip tokens while trying the walkthrough curls, set `AUTH_DISABLED=1` in `.env` instead. Variables set on the command line win over `.env` (e.g. `WORKSPACE=/tmp/w npm start`).
 Wait for `✓ Ready`, then open **http://localhost:3000**. Stop with **Ctrl+C**.
 
 ### Option B: with Docker (same as the real container)
@@ -556,7 +568,7 @@ curl -X POST localhost:8357/api/git/restore -H "Content-Type: application/json" 
 ```
 After step 5 the button is red again, and the history has a new "Restore to …" commit on top.
 
-**Simulate a brand-new pod restoring from S3:** stop the server, delete the project but keep the bundle (`rm -rf ~/kodr-test/workspace/project`), and start again. It clones the bundle and the full history is back.
+**Simulate a brand-new pod restoring from S3:** stop the server, delete the project but keep the bundle (`rm -rf pods/.dist/workspace/project` for Option A), and start again. It clones the bundle and the full history is back.
 
 ---
 
@@ -609,6 +621,9 @@ The `fs.` domain makes port 8357 public. The backend already knows which user ow
 **Why does the server refuse to start without the auth settings?**
 Secure by default. If auth were silently skipped when a variable was missing, one typo in the pod spec would leave every project open. `AUTH_DISABLED=1` must be set on purpose, and it prints a warning.
 
+**Why is `PREVIEW_TOKEN_SECRET` removed from the environment after startup?**
+Child processes inherit the environment. `next dev` runs the user's (AI-written) code, `npm install` runs package install scripts, and git runs hooks, so any of them could read the variable. Whoever has this secret can sign tokens for **every** project, because the backend, the router and all pods share it. `config.js` keeps the value in a constant and deletes it from `process.env`, so children never get it. This is a first step only: code running as the same user can still read the server's original environment from `/proc/<pid>/environ`. The full fix (each pod gets only a public key, or its own per-project key) needs the backend and router too; see section 13.
+
 **Why is `/health` open?**
 Kubernetes's probes call it without a token, and it reveals nothing about the project.
 
@@ -649,7 +664,8 @@ Kubernetes **Service names must start with a letter**, and MongoDB ids start wit
 | Docker run fails with native-module errors | Reused a folder whose `node_modules` were installed on macOS/Windows | Use new, empty folders for Docker |
 | First page load is slow in Docker on Mac/Windows | The first compile reads thousands of files through the shared folder | Wait (later loads are fast), or use a Docker volume: `-v kodr-ws:/workspace` |
 | `503 project not ready` | Still cloning or running `npm ci` | Wait until `/health` shows `"phase":"ready"` |
-| `PROJECT_ID is not set` on startup | Auth settings missing | Set `PROJECT_ID` and `PREVIEW_TOKEN_SECRET`, or `AUTH_DISABLED=1` locally |
+| `PROJECT_ID is not set` on startup | Auth settings missing | Set `PROJECT_ID` and `PREVIEW_TOKEN_SECRET` (locally: in `pods/server/.env`, then `npm start`), or `AUTH_DISABLED=1` locally |
+| `.env: not found` on `npm start` | No `.env` yet | In `pods/server`: `cp .env.example .env` and fill in the secret |
 | `401 missing token` / `invalid token` | No or wrong `Authorization` header, or expired | Create a fresh token with the same secret as the server |
 | `403 token is for a different project` | Token's `projectId` doesn't match the pod's `PROJECT_ID` | Create the token for this project |
 | Browser: "blocked by CORS policy" | The page's origin isn't in `ALLOWED_ORIGINS` | Add the exact origin (scheme + host + port) |
@@ -679,6 +695,7 @@ Kubernetes **Service names must start with a letter**, and MongoDB ids start wit
 **Known limitations**
 - Every fresh pod runs `npm ci` (20–90 s), because bundles don't contain `node_modules`. A possible later improvement is baking the template's packages into the image.
 - The backend must create the tokens (snippet in the Authentication section) and share `PREVIEW_TOKEN_SECRET` with the pods.
+- The secret is removed from the environment of `next dev`, `npm` and `git`, but the user's code runs as the same user as this server and can still read it from `/proc/<pid>/environ`. The full fix is a team decision: asymmetric tokens (backend signs with a private key, pods verify with the public key) or a per-project key in each pod.
 
 ---
 
@@ -707,3 +724,4 @@ In the order it was built on the `feat/app-container` branch:
 | 17 | **This README**, including Windows instructions | So anyone can understand, run and check the work |
 | 18 | **Boilerplate and template bundle script handed over to the sync side** (Adnan) | The sync container owns the template end to end; this folder only consumes `/sync/repo.bundle` |
 | 19 | **`POST /api/fs/rename`** (files and folders, optional overwrite) | Atomic rename or move; safe for binary files, unlike write + delete |
+| 20 | **`PREVIEW_TOKEN_SECRET` removed from child processes' environment**; local **`.env`** with `npm start` / `npm run token` | The user's code, npm scripts and git hooks can't read the shared secret from their env; one-command local setup without `dotenv` |
