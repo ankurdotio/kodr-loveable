@@ -78,12 +78,13 @@ if ! kubectl wait --for=condition=Ready pod/project-test --timeout=300s >/dev/nu
 fi
 pass "pod/project-test is Ready"
 
-step "Port-forwarding 3000 and 8357"
-kubectl port-forward svc/project-test 3000:3000 8357:8357 >/tmp/kodr-pf.log 2>&1 &
+step "Port-forwarding 3000, 8357 and 80 (as 8080)"
+# Service port 80 is where the router sends preview traffic; 8080 locally (80 needs root)
+kubectl port-forward svc/project-test 3000:3000 8357:8357 8080:80 >/tmp/kodr-pf.log 2>&1 &
 PF_PID=$!
 trap 'kill $PF_PID 2>/dev/null || true' EXIT
 for _ in $(seq 1 20); do curl -s localhost:8357/health >/dev/null 2>&1 && break; sleep 1; done
-pass "localhost:3000 (preview) and localhost:8357 (API)"
+pass "localhost:3000 (preview), localhost:8357 (API), localhost:8080 (Service port 80)"
 
 step "Testing"
 ( cd pods/server && [[ -d node_modules/jsonwebtoken ]] || npm install --silent )
@@ -92,6 +93,9 @@ AUTH=(-H "Authorization: Bearer $TOKEN")
 JSON=(-H "Content-Type: application/json")
 
 curl -sf localhost:8357/health | grep -q '"phase":"ready"' && pass "/health ready" || fail "/health"
+[[ $(curl -s -o /dev/null -w '%{http_code}' localhost:8080/) == 200 ]] && pass "Service port 80 → next dev" || fail "Service port 80"
+kubectl exec project-test -c app -- test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token \
+  && pass "no service account token in the pod" || fail "service account token is mounted"
 [[ $(curl -s -o /dev/null -w '%{http_code}' localhost:8357/api/fs/tree) == 401 ]] && pass "no token → 401" || fail "auth not enforced"
 curl -sf "${AUTH[@]}" localhost:8357/api/fs/tree | grep -q 'app/page.js' && pass "GET /api/fs/tree with token" || fail "/api/fs/tree"
 curl -sf "${AUTH[@]}" "${JSON[@]}" -X PUT localhost:8357/api/fs/files \
