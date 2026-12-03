@@ -17,6 +17,9 @@ metadata:
     app: kodr-preview
     project: test
 spec:
+  # The user's own code runs in this pod (next dev, npm scripts): it never needs to talk
+  # to the Kubernetes API, so don't give it a service account token.
+  automountServiceAccountToken: false
   securityContext:
     runAsUser: 1000          # same user in every container,
     runAsGroup: 1000         # so they can read/write each other's files
@@ -25,9 +28,11 @@ spec:
 
   volumes:
     - name: sync             # SHARED: holds repo.bundle. Mounted in the app container
-      emptyDir: {}           # and in the sync containers (init + main).
+      emptyDir:              # and in the sync containers (init + main).
+        sizeLimit: 200Mi     # a bundle is small; stops a runaway write from filling the node
     - name: workspace        # app container only: the cloned Next.js project
-      emptyDir: {}           # (survives container restarts; no npm ci again)
+      emptyDir:              # (survives container restarts; no npm ci again)
+        sizeLimit: 3Gi       # project + node_modules + .next cache
     - name: default-bundle   # TEST ONLY: the template bundle from a ConfigMap
       configMap:
         name: default-bundle
@@ -45,6 +50,13 @@ spec:
           mountPath: /sync
         - name: default-bundle
           mountPath: /seed
+      securityContext:                 # no root, no extra Linux capabilities, no setuid tricks
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
 
     # REAL POD: Adnan's sync init container (pods/sync-container) replaces seed-bundle:
     # - name: hydrate
@@ -57,6 +69,13 @@ spec:
     - name: app
       image: kodr-preview:dev
       imagePullPolicy: Never           # use the locally built image
+      securityContext:                 # no root, no extra Linux capabilities, no setuid tricks
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       ports:
         - name: preview
           containerPort: 3000          # next dev
@@ -91,12 +110,15 @@ spec:
         tcpSocket:
           port: 3000
         periodSeconds: 5
-      resources:
+      resources:                       # next dev + npm ci need the memory
         requests:
           cpu: 250m
           memory: 512Mi
+          ephemeral-storage: 1Gi
         limits:
-          memory: 2Gi
+          cpu: "1"
+          memory: 1536Mi
+          ephemeral-storage: 3Gi
 
     # REAL POD: Adnan's sync container (watches /sync/repo.bundle, uploads to S3):
     # - name: sync-container
