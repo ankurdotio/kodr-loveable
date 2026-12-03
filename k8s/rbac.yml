@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name:  workshop-pod-manager
+
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name:  workshop-pod-manager-role
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name:  workshop-pod-manager-rolebinding
+subjects:
+  - kind: ServiceAccount
+    name:  workshop-pod-manager
+roleRef:
+  kind: Role
+  name:  workshop-pod-manager-role
+  apiGroup: rbac.authorization.k8s.io

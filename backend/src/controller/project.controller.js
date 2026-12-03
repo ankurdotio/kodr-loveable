@@ -56,7 +56,7 @@ export const createPreviewSession = asyncHandler(async (req, res) => {
       httpOnly: true,
       secure: env.nodeEnv === 'production',
       sameSite: 'lax',
-      domain: env.previewCookieDomain,
+      domain: project.id + env.previewCookieDomain,
       path: '/',
       maxAge: expiresIn * 1000,
     });

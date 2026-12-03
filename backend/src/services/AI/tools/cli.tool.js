@@ -124,7 +124,7 @@ export async function executeProjectCommand(execUrl, input, options = {}) {
   const parsed = execResponseSchema.safeParse(payload);
 
   if (!parsed.success) {
-    const issue = parsed.error.issues[0];
+    const issue = parsed.error.issues[ 0 ];
 
     return createErrorResult(
       body,
@@ -167,5 +167,5 @@ export function createCliTools(projectId, options = {}) {
     },
   );
 
-  return [executeCommandTool];
+  return [ executeCommandTool ];
 }

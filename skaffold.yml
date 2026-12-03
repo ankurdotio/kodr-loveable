@@ -1,3 +1,5 @@
+apiVersion: skaffold/v4beta13
+kind: Config
 build:
   local:
     push: false
@@ -17,6 +19,16 @@ build:
       context: ./router-server
       docker:
         dockerfile: Dockerfile
+
+    - image: workshop
+      context: ./pods
+      docker:
+        dockerfile: Dockerfile
+
+    - image: sync
+      context: ./pods/sync-container
+      docker:
+        dockerfile: Dockerfile
 manifests:
    rawYaml:
     - k8s/deployment.yml
@@ -25,6 +37,7 @@ manifests:
     - k8s/ingress.yml
     - k8s/router-deployment.yml
     - k8s/router-service.yml
+    - k8s/rbac.yml
 deploy:
   kubeContext: docker-desktop
 

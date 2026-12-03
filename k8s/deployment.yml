@@ -19,6 +19,7 @@ spec:
       labels:
         app:  main-server
     spec:
+      serviceAccountName:  workshop-pod-manager
       containers:
       - image:  main-server:latest
         imagePullPolicy: IfNotPresent
@@ -51,6 +52,17 @@ spec:
               secretKeyRef:
                 name: preview-auth-secret
                 key: PREVIEW_TOKEN_SECRET
+          - name: PREVIEW_COOKIE_NAME
+            valueFrom:
+              secretKeyRef:
+                name: router-server-secret
+                key: PREVIEW_COOKIE_NAME
+          - name: PREVIEW_COOKIE_DOMAIN
+            valueFrom:
+              secretKeyRef:
+                name: router-server-secret
+                key: PREVIEW_COOKIE_DOMAIN
+          
         ports:
         - containerPort:  3000
           name:  main-server

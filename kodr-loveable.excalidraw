@@ -2566,7 +2566,7 @@
       "version": 152,
       "versionNonce": 1228561844,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1796107267137,
       "created": 1795847952123,
       "link": null,
@@ -3290,21 +3290,12 @@
       "lineHeight": 1.25
     },
     {
-<<<<<<< HEAD
-      "id": "4pF2v46i0AQ4Uzjyc83h7",
-      "type": "text",
-      "x": 294.69524884948623,
-      "y": 477.28283526713506,
-      "width": 320.7599182128906,
-      "height": 45,
-=======
       "id": "-krELHQKaMvoc9Hc5VMI0",
       "type": "text",
-      "x": -279.75036846682013,
-      "y": 807.1752743597783,
+      "x": -279.8480719924086,
+      "y": 940.6831654899561,
       "width": 323.3998718261719,
       "height": 35,
->>>>>>> 1df9ed8e573316b451b0f063fba388c829ca775e
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -3317,10 +3308,9 @@
       "frameId": null,
       "index": "b02",
       "roundness": null,
-<<<<<<< HEAD
       "seed": 324225588,
-      "version": 106,
-      "versionNonce": 1369319860,
+      "version": 120,
+      "versionNonce": 1353736611,
       "isDeleted": false,
       "boundElements": [
         {
@@ -3328,7 +3318,7 @@
           "type": "arrow"
         }
       ],
-      "updated": 1796107658731,
+      "updated": 1796286557702,
       "link": null,
       "locked": false,
       "text": "abc.fs.example.com",
@@ -3366,7 +3356,7 @@
       "version": 229,
       "versionNonce": 109663628,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1796107659206,
       "link": null,
       "locked": false,
@@ -3381,11 +3371,7 @@
         ]
       ],
       "lastCommittedPoint": null,
-      "startBinding": {
-        "elementId": "4pF2v46i0AQ4Uzjyc83h7",
-        "focus": 0.06470488228293524,
-        "gap": 10.429565949970879
-      },
+      "startBinding": null,
       "endBinding": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
@@ -3414,7 +3400,7 @@
       "version": 99,
       "versionNonce": 1480234548,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1796107658731,
       "link": null,
       "locked": false,
@@ -3425,23 +3411,6 @@
       "verticalAlign": "top",
       "containerId": null,
       "originalText": "http://abc-service:8357",
-=======
-      "seed": 1070479835,
-      "version": 27,
-      "versionNonce": 380314901,
-      "isDeleted": false,
-      "boundElements": null,
-      "updated": 1796024005087,
-      "link": null,
-      "locked": false,
-      "text": "projectid.example.com",
-      "fontSize": 28,
-      "fontFamily": 8,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
-      "originalText": "projectid.example.com",
->>>>>>> 1df9ed8e573316b451b0f063fba388c829ca775e
       "autoResize": true,
       "lineHeight": 1.25
     }
