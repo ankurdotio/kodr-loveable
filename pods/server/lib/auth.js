@@ -5,6 +5,7 @@ import {
   PROJECT_ID,
   TOKEN_SECRET,
   TOKEN_AUDIENCE,
+  TOKEN_ISSUER,
   AUTH_DISABLED,
   ALLOWED_ORIGINS,
 } from "../config.js";
@@ -55,9 +56,18 @@ export function requireAuth(req, res, next) {
 
   let claims;
   try {
-    claims = jwt.verify(token, TOKEN_SECRET, { algorithms: ["HS256"], audience: TOKEN_AUDIENCE });
+    claims = jwt.verify(token, TOKEN_SECRET, {
+      algorithms: ["HS256"], // never "none" or an algorithm picked by the token itself
+      audience: TOKEN_AUDIENCE,
+      issuer: TOKEN_ISSUER,
+    });
   } catch (err) {
     return res.status(401).json({ ok: false, error: `invalid token: ${err.message}` });
+  }
+
+  // jwt.verify accepts tokens without exp; such a token would work forever if it leaked
+  if (typeof claims.exp !== "number") {
+    return res.status(401).json({ ok: false, error: "token has no expiry" });
   }
 
   // A valid token for ANOTHER project must not open this one

@@ -16,7 +16,7 @@ export const CONTROL_PORT = Number(process.env.CONTROL_PORT || 8357);
 // Auth (port 8357 is reachable from outside through <projectId>.fs.example.com).
 // Every request except /health needs:  Authorization: Bearer <JWT>
 // The JWT is signed by the main backend with PREVIEW_TOKEN_SECRET (HS256) and must contain
-// { projectId: <this pod's project>, aud: "kodr-preview" } and an expiry.
+// { projectId: <this pod's project>, aud: "kodr-preview", iss: "kodr" } and an expiry (exp).
 export const PROJECT_ID = process.env.PROJECT_ID || "";
 export const TOKEN_SECRET = process.env.PREVIEW_TOKEN_SECRET || "";
 // Keep the secret only in this module: remove it from process.env so it is NOT inherited by
@@ -25,7 +25,9 @@ export const TOKEN_SECRET = process.env.PREVIEW_TOKEN_SECRET || "";
 // Note: /proc/<pid>/environ of this process still shows the original value to code running
 // as the same user, so this is a first step, not the full fix.
 delete process.env.PREVIEW_TOKEN_SECRET;
+// Must match the backend's issuePreviewToken (backend/src/utils/jwt.js)
 export const TOKEN_AUDIENCE = "kodr-preview";
+export const TOKEN_ISSUER = "kodr";
 // Only for local development: AUTH_DISABLED=1 turns the token check off.
 export const AUTH_DISABLED = process.env.AUTH_DISABLED === "1";
 // Browser origins allowed to call this server (CORS), comma-separated,
