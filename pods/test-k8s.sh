@@ -54,10 +54,18 @@ step "Creating ConfigMap (bundle) and Secret (token key)"
 kubectl delete pod project-test --ignore-not-found --wait=true >/dev/null
 kubectl delete configmap default-bundle --ignore-not-found >/dev/null
 kubectl create configmap default-bundle --from-file=repo.bundle="$BUNDLE" >/dev/null
-SECRET=$(openssl rand -hex 32)
-kubectl delete secret preview-token --ignore-not-found >/dev/null
-kubectl create secret generic preview-token --from-literal=secret="$SECRET" >/dev/null
-pass "configmap/default-bundle, secret/preview-token"
+# The Secret is shared with the backend and the router (k8s/preview-auth-secret.example.yml).
+# Reuse it if it already exists (don't break a router running in the same cluster);
+# otherwise create it with a random key and remove it again on --cleanup.
+CREATED_SECRET=false
+if ! kubectl get secret preview-auth-secret >/dev/null 2>&1; then
+  kubectl create secret generic preview-auth-secret \
+    --from-literal=PREVIEW_TOKEN_SECRET="$(openssl rand -hex 32)" >/dev/null
+  CREATED_SECRET=true
+fi
+SECRET=$(kubectl get secret preview-auth-secret -o jsonpath='{.data.PREVIEW_TOKEN_SECRET}' | base64 --decode)
+[[ ${#SECRET} -ge 32 ]] || fail "secret/preview-auth-secret has no PREVIEW_TOKEN_SECRET of 32+ characters"
+pass "configmap/default-bundle, secret/preview-auth-secret ($($CREATED_SECRET && echo created || echo reused))"
 
 step "Starting the pod"
 kubectl apply -f pods/pod.yml >/dev/null
@@ -101,10 +109,11 @@ curl -sf "${AUTH[@]}" localhost:8357/api/git/history | grep -q "Hello from the p
 step "Done"
 if $CLEANUP; then
   kubectl delete -f pods/pod.yml --wait=false >/dev/null
-  kubectl delete configmap/default-bundle secret/preview-token >/dev/null
+  kubectl delete configmap/default-bundle >/dev/null
+  $CREATED_SECRET && kubectl delete secret/preview-auth-secret >/dev/null
   pass "cleaned up"
 else
   echo "  The pod is still running. Preview: open http://localhost:3000 after:"
   echo "    kubectl port-forward svc/project-test 3000:3000 8357:8357"
-  echo "  Remove it with:  kubectl delete -f pods/pod.yml && kubectl delete configmap/default-bundle secret/preview-token"
+  echo "  Remove it with:  kubectl delete -f pods/pod.yml && kubectl delete configmap/default-bundle secret/preview-auth-secret"
 fi

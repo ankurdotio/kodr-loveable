@@ -471,7 +471,7 @@ By hand, the same steps are:
 ```bash
 # template bundle at pods/.dist/repo.bundle (section 9)
 kubectl create configmap default-bundle --from-file=repo.bundle=pods/.dist/repo.bundle
-kubectl create secret generic preview-token --from-literal=secret=$(openssl rand -hex 32)
+kubectl create secret generic preview-auth-secret --from-literal=PREVIEW_TOKEN_SECRET=$(openssl rand -hex 32)
 docker build -t kodr-preview:dev ./pods
 kubectl apply -f pods/pod.yml
 kubectl get pods -w                                     # wait for READY 1/1
@@ -479,7 +479,7 @@ kubectl port-forward svc/project-test 3000:3000 8357:8357
 ```
 `pod.yml` uses a small **busybox** init container that copies the bundle from the ConfigMap into the `sync` volume. It stands in for the real sync init container until that is integrated.
 
-Clean up: `kubectl delete -f pods/pod.yml && kubectl delete configmap/default-bundle secret/preview-token`
+Clean up: `kubectl delete -f pods/pod.yml && kubectl delete configmap/default-bundle secret/preview-auth-secret`
 
 ### Running on Windows
 
@@ -529,7 +529,7 @@ $token = node pods\server\scripts\make-token.js test 1h
 # template bundle at pods\.dist\repo.bundle (section 9)
 kubectl create configmap default-bundle --from-file=repo.bundle=pods/.dist/repo.bundle
 $secret = -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
-kubectl create secret generic preview-token --from-literal=secret=$secret
+kubectl create secret generic preview-auth-secret --from-literal=PREVIEW_TOKEN_SECRET=$secret
 docker build -t kodr-preview:dev .\pods
 
 # Only if Docker Desktop's Kubernetes runs in "kind" mode (node name: desktop-control-plane):

@@ -6,7 +6,7 @@
 # By hand:
 #   (put the template bundle from the sync side at pods/.dist/repo.bundle)
 #   kubectl create configmap default-bundle --from-file=repo.bundle=pods/.dist/repo.bundle
-#   kubectl create secret generic preview-token --from-literal=secret=$(openssl rand -hex 32)
+#   kubectl create secret generic preview-auth-secret --from-literal=PREVIEW_TOKEN_SECRET=$(openssl rand -hex 32)
 #   docker build -t kodr-preview:dev ./pods
 #   kubectl apply -f pods/pod.yml
 apiVersion: v1
@@ -69,11 +69,11 @@ spec:
           value: /sync
         - name: PROJECT_ID               # real pods: the project's MongoDB id
           value: test
-        - name: PREVIEW_TOKEN_SECRET     # same secret the backend signs tokens with
-          valueFrom:
+        - name: PREVIEW_TOKEN_SECRET     # same Secret the backend and the router use
+          valueFrom:                     # (k8s/preview-auth-secret.example.yml)
             secretKeyRef:
-              name: preview-token
-              key: secret
+              name: preview-auth-secret
+              key: PREVIEW_TOKEN_SECRET
         - name: ALLOWED_ORIGINS          # browser origins of the main app (CORS)
           value: "http://localhost:5173"
       volumeMounts:
