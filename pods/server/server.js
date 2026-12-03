@@ -31,6 +31,14 @@ function startNext() {
   state.next = next;
   console.log(`[mini] next dev started (pid ${next.pid})`);
 
+  // Spawn itself failed (e.g. node_modules/.bin/next missing): "exit" may never come,
+  // so exit here too and let Kubernetes restart the container.
+  next.on("error", (err) => {
+    console.error(`[mini] could not run next dev: ${err.message}`);
+    state.next = null;
+    if (state.phase !== "stopping") process.exit(1);
+  });
+
   next.on("exit", (code, signal) => {
     console.log(`[mini] next dev exited (code ${code}, signal ${signal})`);
     state.next = null;

@@ -8,6 +8,10 @@ import { cloneFromBundle, PROJECT_GIT_DIR } from "./git.js";
 const execFileP = promisify(execFile);
 const exists = (p) => fs.access(p).then(() => true, () => false);
 
+// Written after npm finished successfully. A node_modules folder alone proves nothing:
+// npm may have been killed halfway (OOM, container restart) and left it incomplete.
+const INSTALL_MARKER = path.join(PROJECT_DIR, "node_modules", ".kodr-install-ok");
+
 // Install dependencies. Bundles never contain node_modules, so this runs after every clone.
 // clean=true  → npm ci: exact versions from package-lock.json (fresh install, wipes node_modules)
 // clean=false → npm install: updates node_modules in place (used while next dev is running)
@@ -16,7 +20,9 @@ export async function installDependencies({ clean = true } = {}) {
   const cmd = clean && hasLock ? "ci" : "install";
   const args = [cmd, "--no-audit", "--no-fund"];
   console.log(`[mini] running npm ${args[0]}...`);
+  await fs.rm(INSTALL_MARKER, { force: true }); // if npm dies now, the next start installs again
   await execFileP("npm", args, { cwd: PROJECT_DIR, maxBuffer: 50 * 1024 * 1024 });
+  await fs.writeFile(INSTALL_MARKER, `${new Date().toISOString()} npm ${cmd}\n`);
   console.log("[mini] dependencies installed");
 }
 
@@ -29,15 +35,15 @@ export async function prepareProject() {
     console.log("[mini] project already in volume");
   } else if (await exists(BUNDLE)) {
     console.log("[mini] restoring project from bundle");
-    await fs.rm(PROJECT_DIR, { recursive: true, force: true }); // clear any half-finished earlier attempt
-    await cloneFromBundle();
+    await cloneFromBundle(); // clears any half-finished earlier attempt itself
   } else {
     throw new Error(
       `no bundle at ${BUNDLE} — the sync init container should have placed one (project or default bundle)`
     );
   }
 
-  if (!(await exists(path.join(PROJECT_DIR, "node_modules")))) {
+  // No marker → never installed, or the last install did not finish: install from scratch
+  if (!(await exists(INSTALL_MARKER))) {
     await installDependencies();
   }
 }
