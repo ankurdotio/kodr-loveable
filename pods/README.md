@@ -251,7 +251,7 @@ curl -X POST localhost:8357/api/git/commit -H "Content-Type: application/json" \
 ```json
 { "ok": true, "committed": true, "sha": "7cda373" }
 ```
-If nothing changed: `{ "ok": true, "committed": false }`.
+If nothing changed: `{ "ok": true, "committed": false }`. Missing or empty `message`: `400`.
 
 ### `GET /api/git/history?limit=50`
 List versions, newest first (default 50, max 500).
@@ -287,6 +287,7 @@ curl "localhost:8357/api/fs/tree?path=app"
 ```json
 { "ok": true, "files": ["app/favicon.ico", "app/globals.css", "app/layout.js", "app/page.js"], "truncated": false }
 ```
+`404` if `path` is not an existing folder, `400` for a bad path.
 
 #### `GET /api/fs/files?path=app/page.js`
 Read one file (UTF-8, max 1 MB).
@@ -296,7 +297,8 @@ curl "localhost:8357/api/fs/files?path=app/layout.js"
 ```json
 { "ok": true, "path": "app/layout.js", "size": 624, "content": "import { Geist } ..." }
 ```
-`404` if it doesn't exist, `400` if it's a folder (use `/api/fs/tree`), `413` if larger than 1 MB.
+`404` if it doesn't exist, `400` if it's a folder (use `/api/fs/tree`) or `path` is missing, `413` if larger than 1 MB.
+The content is always decoded as UTF-8 text, so **binary files (images, fonts) do not come back intact**. To move or rename them, use `POST /api/fs/rename`, which never reads the content.
 
 #### `PUT /api/fs/files`
 Write one or more files into the project.
@@ -307,7 +309,7 @@ curl -X PUT localhost:8357/api/fs/files -H "Content-Type: application/json" \
 ```json
 { "ok": true, "written": ["app/page.js"] }
 ```
-Folders are created as needed (`app/about/page.js` creates `app/about/`). **All-or-nothing check:** if any file in the batch has a bad path or non-string content, nothing is written (`400`). An error while writing (for example, the path is an existing folder) returns `500`, and files earlier in the batch may already be written.
+Folders are created as needed (`app/about/page.js` creates `app/about/`). **All-or-nothing check:** if any file in the batch has a bad path or non-string content, nothing is written (`400`). An error while writing (for example, the path is an existing folder) returns `500`, and files earlier in the batch may already be written. The whole request body may be at most **5 MB** (larger: `413`), so split very large changes into several requests.
 
 #### `POST /api/fs/rename`
 Rename or move one file or a whole folder, in one step.
@@ -319,7 +321,7 @@ curl -X POST localhost:8357/api/fs/rename -H "Content-Type: application/json" \
 { "ok": true, "from": "app/blog", "to": "app/posts", "type": "folder" }
 ```
 - Missing parent folders of `to` are created (`app/page.js` → `app/home/page.js` works).
-- If `to` already exists you get `409`, unless you send `"overwrite": true` (a file can only replace a file, a folder only a folder).
+- If `to` already exists you get `409`, unless you send `"overwrite": true` (a file can only replace a file, a folder only a folder; otherwise also `409`). `overwrite` must be `true` or `false` (`400` otherwise).
 - `404` if `from` doesn't exist; `400` for a bad path, `from` equal to `to`, or moving a folder inside itself (`app` → `app/sub/app`).
 - Both paths get the same checks as every file route: they must stay inside the project and not touch `node_modules`, `.next` or `.git`.
 
@@ -352,21 +354,21 @@ curl -X POST localhost:8357/api/cli/exec -H "Content-Type: application/json" \
 | Field | Required | Meaning |
 |---|---|---|
 | `command` | yes | Only `"npm"` |
-| `args` | yes | Array of strings, e.g. `["install", "axios"]` (max 20) |
-| `timeoutMs` | no | Default 120000 (2 min), max 300000 (5 min) |
+| `args` | yes | Array of non-empty strings, e.g. `["install", "axios"]` (max 20 items, each at most 214 characters) |
+| `timeoutMs` | no | Default 120000 (2 min), min 1000, max 300000 (5 min) |
 
 **What is allowed**
 
 | npm sub-command | Allowed arguments |
 |---|---|
-| `install` / `i` / `add` | registry package names with optional version (`axios`, `@scope/pkg`, `zod@^3`) and flags below |
+| `install` / `i` / `add` | registry package names with optional version (`axios`, `@scope/pkg`, `zod@^3`) and flags below. With no names, installs everything in `package.json` |
 | `uninstall` / `un` / `remove` / `rm` | package names |
 | `ls` / `list` / `outdated` | package names (optional) |
 | `run` | only `lint` |
 
 Allowed flags: `-D`, `--save-dev`, `-E`, `--save-exact`, `-S`, `--save`, `--no-audit`, `--no-fund`, `--depth=0`, `--json`, `--legacy-peer-deps`.
 
-**Not allowed** (returns `400` with the reason): any other program (`rm`, `node`, `sh`, …), other npm sub-commands (`publish`, `exec`, …), `npm run dev` / `start` (next dev is already running on 3000), packages from paths, URLs or git (`../x`, `git+https://…`), and package names containing characters such as `;`, `&` or `:`. Version ranges may contain spaces and `|` (`react@"^18 || ^19"`); that is safe because no shell is ever used.
+**Not allowed** (returns `400` with the reason): any other program (`rm`, `node`, `sh`, …), other npm sub-commands (`publish`, `exec`, …), `npm run dev` / `start` (next dev is already running on 3000), packages from paths, URLs or git (`../x`, `git+https://…`), and package names containing characters such as `;`, `&` or `:`. Version ranges may contain spaces and `|`: send the range as one array item with no quotes, e.g. `"args": ["install", "react@^18 || ^19"]` (the item `react@"^18 || ^19"` is rejected, because `"` is not allowed). That is safe because no shell is ever used.
 
 **Result**
 - `ok` is `true` only if the command exited with code 0 and didn't time out. A failing command still returns HTTP 200 with `ok: false`, its `exitCode` and `stderr`, so the AI can read the error.
@@ -377,6 +379,8 @@ Allowed flags: `-D`, `--save-dev`, `-E`, `--save-exact`, `-S`, `--save`, `--no-a
 ### Errors
 - `401` / `403` without a valid token for this project (see Authentication).
 - `400` for invalid input, including a body that isn't valid JSON.
+- `404` with `{ "ok": false, "error": "not found: GET /api/…" }` for an unknown path.
+- `413` if the request body is larger than 5 MB.
 - `503` from every endpoint except `/health` while the project is still being prepared.
 - `500` with `{ "ok": false, "error": "…" }` if something unexpected fails. The server keeps running.
 
@@ -679,7 +683,8 @@ Kubernetes **Service names must start with a letter**, and MongoDB ids start wit
 **Tested**
 - Startup from the template bundle; the preview loads.
 - Commit, history and restore, including edge cases (unknown version, invalid id, unsaved edits).
-- File endpoints: list, read, write and delete, including rejected paths (`../`, `.git`, `node_modules`), folders, missing files, and all-or-nothing batches.
+- File endpoints: list, read, write, rename and delete, including rejected paths (`../`, `.git`, `node_modules`), folders, missing files, all-or-nothing batches, the 5 MB body limit, and rename's `409` / `404` / `400` cases (binary files stay intact after a rename).
+- `PREVIEW_TOKEN_SECRET` is not in the environment of child processes (checked with `env` run from the server).
 - `/api/cli/exec`: `npm install` / `uninstall` / `ls` / `run lint`, a failing install (exit code returned), and every rejected case (other programs, `run dev`, shell characters, git/path packages, unknown flags).
 - The bundle is rebuilt after every commit and restore, and a fresh clone of it has the full history.
 - A new pod restoring from only the bundle, the missing-bundle error, and graceful shutdown.
