@@ -1,4 +1,5 @@
 # One preview pod + its Service, for local testing in Docker Desktop's Kubernetes.
+# The production pod (with the S3 sync containers) is pods/pod.full.yml.
 # Real pods are named project-<mongoId>; this test uses project-test.
 #
 # Easiest: run  ./pods/test-k8s.sh  (does all of the below and tests the pod).
@@ -58,12 +59,8 @@ spec:
         seccompProfile:
           type: RuntimeDefault
 
-    # REAL POD: Adnan's sync init container (pods/sync-container) replaces seed-bundle:
-    # - name: hydrate
-    #   image: sync-container:latest
-    #   command: ["node", "src/hydrate.js"]
-    #   volumeMounts: [{ name: sync, mountPath: /sync }]
-    #   env: PROJECT_ID, S3_BUCKET, AWS_REGION (+ AWS credentials)
+    # REAL POD: Adnan's "hydrate" init container (pods/sync-container) replaces seed-bundle.
+    # See pods/pod.full.yml.
 
   containers:
     - name: app
@@ -120,12 +117,7 @@ spec:
           memory: 1536Mi
           ephemeral-storage: 3Gi
 
-    # REAL POD: Adnan's sync container (watches /sync/repo.bundle, uploads to S3):
-    # - name: sync-container
-    #   image: sync-container:latest
-    #   command: ["node", "src/uploader.js"]
-    #   volumeMounts: [{ name: sync, mountPath: /sync }]
-    #   env: PROJECT_ID, S3_BUCKET, AWS_REGION (+ AWS credentials)
+    # REAL POD: plus Adnan's "sync-container" uploader as a native sidecar. See pods/pod.full.yml.
 ---
 apiVersion: v1
 kind: Service
