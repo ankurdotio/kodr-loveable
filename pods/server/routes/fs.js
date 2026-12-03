@@ -137,12 +137,20 @@ fsRoutes.put("/files", async (req, res) => {
     return res.status(400).json({ ok: false, error: err.message });
   }
 
-  // 2. only then write them
+  // 2. only then write them. A write can still fail on disk (full volume, a file where a
+  // folder should be). Then tell the caller exactly which files were already written.
+  const written = [];
   for (const [abs, content] of targets) {
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, content, "utf8");
+    try {
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, content, "utf8");
+    } catch (err) {
+      console.error("[mini] write failed:", err.message);
+      return res.status(500).json({ ok: false, error: err.message, written, failed: toRel(abs) });
+    }
+    written.push(toRel(abs));
   }
-  res.json({ ok: true, written: targets.map(([abs]) => toRel(abs)) });
+  res.json({ ok: true, written });
 });
 
 // DELETE /api/fs/files { paths: ["app/old/page.js", "app/old"] } → delete files or folders
