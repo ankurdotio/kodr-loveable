@@ -40,7 +40,7 @@ Every project a user opens gets its **own pod** (a small group of containers in 
 flowchart LR
   U[User's browser] -->|abc123.preview.example.com| R[Router]
   A[AI agent in backend] -->|abc123.fs.example.com| R
-  R -->|port 3000| N
+  R -->|Service port 80 → 3000| N
   R -->|port 8357| M
   subgraph Pod["Pod: project-abc123"]
     subgraph App["App container (this folder)"]
@@ -70,8 +70,10 @@ Pod: project-<mongoId>
 
 | Address (through the router) | Port | What answers |
 |---|---|---|
-| `<projectId>.preview.example.com` | **3000** | `next dev`: the live preview the user sees |
+| `<projectId>.preview.example.com` | Service port **80** → container **3000** | `next dev`: the live preview the user sees |
 | `<projectId>.fs.example.com` | **8357** | the mini HTTP server: files, CLI commands, commits, history, restore |
+
+The Service `project-<mongoId>` has three ports: **80** → 3000 (what the router uses for the preview, `PROJECT_SERVICE_PORT=80`), **3000** → 3000 (same preview, for port-forwarding and tests) and **8357** → 8357 (the API, `FS_SERVICE_PORT=8357`).
 
 ---
 
@@ -101,8 +103,8 @@ Pod: project-<mongoId>
 2. **Our server starts** and immediately listens on port 8357, so the health check answers while setup is still running.
 3. **Restore the project:**
    - If `/workspace/project/.git` already exists, the container was just restarted. Keep it as is.
-   - Otherwise, run `git clone /sync/repo.bundle /workspace/project`, which brings back every file and the full history.
-4. **Install packages:** if `node_modules` is missing, run `npm ci` (exact versions from `package-lock.json`). Bundles never contain `node_modules`, so this runs after every fresh clone.
+   - Otherwise, clone `/sync/repo.bundle` into `/workspace/project.tmp`, then rename it to `/workspace/project`. This brings back every file and the full history. Because the rename happens only after the clone finished, a crash mid-clone never leaves a half repo that looks complete; the next start just clones again.
+4. **Install packages:** if the marker file `node_modules/.kodr-install-ok` is missing, run `npm ci` (exact versions from `package-lock.json`). The marker is written only after npm finished successfully, so an install that was killed halfway (out of memory, container restart) is redone instead of trusted. Bundles never contain `node_modules`, so this runs after every fresh clone.
 5. **Start `next dev`** on port 3000. The preview is now live.
 
 If there is no bundle at all, the server prints a clear error and exits. Kubernetes then restarts it and tries again.
@@ -134,14 +136,14 @@ One commit = one finished user request, not one per file, so the history reads l
 1. `GET /api/git/history` lists all versions, newest first.
 2. `POST /api/git/restore` with a version's id makes every file exactly like that version.
 3. The restore is saved as a **new commit**: `v1 → v2 → v3 → "Restore to v2"`. Nothing is deleted, so the user can change their mind again.
-4. Unsaved edits are auto-committed first, so nothing is lost. The bundle is rebuilt, and if that version used different packages, they are reinstalled.
+4. Unsaved edits are auto-committed first, so nothing is lost. The bundle is rebuilt, and if that version used different packages, they are reinstalled (`npm install`, which also rewrites the install marker).
 
 ### 3.5 Something goes wrong, or the pod stops
 
 | Situation | What happens |
 |---|---|
 | The AI writes broken code | `next dev` shows an error in the preview but keeps running. It recovers when the code is fixed. |
-| The `next dev` process itself dies | The server exits with code 1. Kubernetes restarts the container, and the project is still in the `workspace` volume, so it comes back quickly. |
+| The `next dev` process itself dies, or can't be started at all | The server exits with code 1. Kubernetes restarts the container, and the project is still in the `workspace` volume, so it comes back quickly. |
 | The pod is deleted (e.g. idle for 15 minutes) | Kubernetes sends **SIGTERM**. The server stops accepting requests, asks `next dev` to stop (SIGTERM up to 3 times, 2 s apart), force-kills it with **SIGKILL** if needed, and exits, always within 10 seconds. The latest bundle is already in S3. |
 | The user reopens the project later | A new pod starts. The sync init container downloads the latest bundle, and everything comes back with full history. |
 
@@ -157,8 +159,8 @@ pods/
 │   ├── .env.example      Local settings template (copy to .env, which git ignores)
 │   ├── lib/
 │   │   ├── auth.js       Token check (JWT) and CORS for port 8357
-│   │   ├── git.js        Runs git safely, writes the bundle atomically, one git operation at a time
-│   │   ├── project.js    Startup: clone from the bundle, npm ci
+│   │   ├── git.js        Runs git safely, clones and writes the bundle atomically, one git operation at a time
+│   │   ├── project.js    Startup: clone from the bundle, npm ci (+ install marker)
 │   │   └── state.js      Shared state: phase (preparing / ready / stopping), next dev process
 │   ├── routes/
 │   │   ├── git.js        POST /api/git/commit, GET /api/git/history, POST /api/git/restore
@@ -168,7 +170,8 @@ pods/
 │       └── make-token.js Creates a test token
 ├── Dockerfile            Builds the container image (Node 22 + git + tini)
 ├── .dockerignore         Keeps node_modules and build output out of the image
-├── pod.yml               A test Pod + Service for Docker Desktop Kubernetes
+├── pod.yml               A test Pod + Service for Docker Desktop Kubernetes (busybox seeds the bundle, no S3)
+├── pod.full.yml          The production Pod + Service template, with Adnan's S3 sync containers
 ├── test-k8s.sh           One command: build, deploy and test the pod in Kubernetes
 └── README.md             This file
 
@@ -210,22 +213,25 @@ The token is a **JWT** that the main backend signs with a shared secret (`PREVIE
 | Claim | Value |
 |---|---|
 | `projectId` | this pod's project (its MongoDB id), must equal the pod's `PROJECT_ID` |
+| `sub` | the user's id (the backend always sets it; the pod doesn't check it) |
 | `aud` | `"kodr-preview"` |
-| `exp` | an expiry time (e.g. 1 hour) |
+| `iss` | `"kodr"` |
+| `exp` | an expiry time (e.g. 1 hour). **Required:** a token without `exp` is rejected |
 
-How the backend creates one (it already uses `jsonwebtoken`):
+Only `HS256` is accepted.
+
+The backend already creates exactly these tokens in `issuePreviewToken` (`backend/src/utils/jwt.js`):
 ```js
-import jwt from "jsonwebtoken";
-const token = jwt.sign({ projectId }, process.env.PREVIEW_TOKEN_SECRET, {
-  algorithm: "HS256", audience: "kodr-preview", expiresIn: "1h",
-});
+jwt.sign({ sub: String(userId), projectId: String(projectId) }, env.previewTokenSecret,
+  { algorithm: "HS256", issuer: "kodr", audience: "kodr-preview", expiresIn, jwtid: randomUUID() });
 ```
-For testing by hand, from `pods/server`: `npm run token <projectId> [expiresIn]` (reads the secret from `.env`), or `PREVIEW_TOKEN_SECRET=<secret> node scripts/make-token.js <projectId> 1h`.
+For testing by hand, from `pods/server`: `npm run token <projectId> [expiresIn] [userId]` (reads the secret from `.env`), or `PREVIEW_TOKEN_SECRET=<secret> node scripts/make-token.js <projectId> 1h`. It signs the same claims as the backend (`userId` defaults to `000000000000000000000001`).
 
 | Problem | Response |
 |---|---|
 | No token | `401` `missing token` |
-| Wrong secret, expired, wrong audience, broken token | `401` `invalid token: …` |
+| Wrong secret, expired, wrong audience or issuer, other algorithm, broken token | `401` `invalid token: …` |
+| Token without `exp` (it would never expire) | `401` `token has no expiry` |
 | Valid token for a **different** project | `403` `token is for a different project` |
 
 **CORS:** a browser page on another origin (the main app) may call this server only if its origin is listed in `ALLOWED_ORIGINS`. Preflight `OPTIONS` requests from listed origins get `204` with the CORS headers; others get `403`. There is never a `*` wildcard.
@@ -279,6 +285,8 @@ curl -X POST localhost:8357/api/git/restore -H "Content-Type: application/json" 
 
 All paths are **relative to the project root** (`app/page.js`, not `/workspace/project/app/page.js`). Paths that leave the project (`../`) or point into `node_modules/`, `.next/` or `.git/` are rejected with `400`.
 
+**Symlinks:** the text check above is not enough on its own, because a symlink inside the project (e.g. `app/evil` → `/etc`, created by the user's code or an npm script) would still lead outside. So every file route also follows the **real path** on disk: the nearest existing folder on the way to the target must really be inside the project (otherwise `400 path escapes workspace through a symlink`), and read, write, tree and rename refuse a target that is itself a symlink (`400 symlinks are not allowed`). `DELETE` may remove a symlink: it deletes the link, never what it points to. `GET /api/fs/tree` never lists or follows symlinks.
+
 #### `GET /api/fs/tree?path=app`
 List files (recursively). `path` is optional; without it, the whole project is listed. `node_modules`, `.next` and `.git` are skipped. At most 2,000 entries (`truncated: true` if cut).
 ```bash
@@ -309,7 +317,11 @@ curl -X PUT localhost:8357/api/fs/files -H "Content-Type: application/json" \
 ```json
 { "ok": true, "written": ["app/page.js"] }
 ```
-Folders are created as needed (`app/about/page.js` creates `app/about/`). **All-or-nothing check:** if any file in the batch has a bad path or non-string content, nothing is written (`400`). An error while writing (for example, the path is an existing folder) returns `500`, and files earlier in the batch may already be written. The whole request body may be at most **5 MB** (larger: `413`), so split very large changes into several requests.
+Folders are created as needed (`app/about/page.js` creates `app/about/`). **All-or-nothing check:** if any file in the batch has a bad path or non-string content, nothing is written (`400`). If a write still fails on disk (for example, a file sits where a folder is needed, or the volume is full), the answer says exactly what happened, so the caller can fix or retry:
+```json
+{ "ok": false, "error": "EEXIST: …", "written": ["lib/one.js"], "failed": "app/page.js/x.js" }
+```
+(status `500`; files in `written` are on disk, `failed` and the files after it are not). The whole request body may be at most **5 MB** (larger: `413`), so split very large changes into several requests.
 
 #### `POST /api/fs/rename`
 Rename or move one file or a whole folder, in one step.
@@ -323,6 +335,7 @@ curl -X POST localhost:8357/api/fs/rename -H "Content-Type: application/json" \
 - Missing parent folders of `to` are created (`app/page.js` → `app/home/page.js` works).
 - If `to` already exists you get `409`, unless you send `"overwrite": true` (a file can only replace a file, a folder only a folder; otherwise also `409`). `overwrite` must be `true` or `false` (`400` otherwise).
 - `404` if `from` doesn't exist; `400` for a bad path, `from` equal to `to`, or moving a folder inside itself (`app` → `app/sub/app`).
+- `400` `cannot replace a folder that contains the source` when `to` is a folder that contains `from` (`lib/a` → `lib` with `overwrite: true` would otherwise delete `lib`, and `lib/a` with it, before the move). Nothing is deleted.
 - Both paths get the same checks as every file route: they must stay inside the project and not touch `node_modules`, `.next` or `.git`.
 
 **Why not just write the new file and delete the old one?** That also works (`GET` + `PUT` + `DELETE`), but rename is better in three ways: it is **one atomic step** (no duplicate file left behind if something fails halfway), it moves a **whole folder** in one call, and it never reads the content, so **images and other binary files** stay intact (the read route only returns text).
@@ -336,7 +349,7 @@ curl -X DELETE localhost:8357/api/fs/files -H "Content-Type: application/json" \
 ```json
 { "ok": true, "deleted": ["app/about"], "notFound": ["app/old.js"] }
 ```
-All paths are checked first; if any is invalid, nothing is deleted. Paths that don't exist are listed in `notFound` (not an error).
+All paths are checked first; if any is invalid, nothing is deleted. Paths that don't exist are listed in `notFound` (not an error). A symlink is deleted as a link; its target is never touched.
 
 ### `POST /api/cli/exec` (CLI)
 Run an allow-listed command in the project folder (`/workspace/project`).
@@ -397,7 +410,7 @@ Set with environment variables. The Docker image and `pod.yml` already set them.
 | `NEXT_PORT` | `3000` | Port for `next dev` (the preview). |
 | `CONTROL_PORT` | `8357` | Port for the mini HTTP server. |
 | `PROJECT_ID` | — (**required**) | This pod's project id. Tokens must be for this project. |
-| `PREVIEW_TOKEN_SECRET` | — (**required**, ≥ 32 chars) | Secret shared with the backend to verify tokens. In Kubernetes it comes from a Secret. |
+| `PREVIEW_TOKEN_SECRET` | — (**required**, ≥ 32 chars) | Secret shared with the backend and the router to verify tokens. In Kubernetes it comes from the team Secret **`preview-auth-secret`**, key **`PREVIEW_TOKEN_SECRET`** (`k8s/preview-auth-secret.example.yml`). |
 | `ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed by CORS, e.g. `https://example.com,http://localhost:5173`. |
 | `AUTH_DISABLED` | unset | `1` turns the token check off. **Local development only.** |
 
@@ -465,7 +478,7 @@ Turn on Kubernetes in Docker Desktop (Settings → Kubernetes), then run **one s
 ./pods/test-k8s.sh             # keeps the pod running afterwards
 ./pods/test-k8s.sh --cleanup   # removes everything afterwards
 ```
-It checks the template bundle (`pods/.dist/repo.bundle`, or set `BUNDLE=<path>`), builds the image, creates the ConfigMap (bundle) and a Secret (random token key), starts the pod, waits until it's ready, port-forwards 3000 and 8357, and then **checks**: `/health`, that requests without a token get `401`, listing files with a token, writing a file, the preview showing the change, a commit, the bundle in the `sync` volume containing that commit, and the history. Each check prints ✔ or ✘.
+It checks the template bundle (`pods/.dist/repo.bundle`, or set `BUNDLE=<path>`), builds the image, creates the ConfigMap (bundle) and the Secret `preview-auth-secret` (random key; reused if it already exists, and only deleted on `--cleanup` if the script created it), starts the pod, waits until it's ready, port-forwards 3000, 8357 and Service port 80 (as 8080), and then **checks**: `/health`, Service port 80 reaching `next dev`, no service account token in the pod, that requests without a token get `401`, listing files with a token, writing a file, the preview showing the change, a commit, the bundle in the `sync` volume containing that commit, and the history. Each check prints ✔ or ✘.
 
 By hand, the same steps are:
 ```bash
@@ -628,6 +641,12 @@ Secure by default. If auth were silently skipped when a variable was missing, on
 **Why is `PREVIEW_TOKEN_SECRET` removed from the environment after startup?**
 Child processes inherit the environment. `next dev` runs the user's (AI-written) code, `npm install` runs package install scripts, and git runs hooks, so any of them could read the variable. Whoever has this secret can sign tokens for **every** project, because the backend, the router and all pods share it. `config.js` keeps the value in a constant and deletes it from `process.env`, so children never get it. This is a first step only: code running as the same user can still read the server's original environment from `/proc/<pid>/environ`. The full fix (each pod gets only a public key, or its own per-project key) needs the backend and router too; see section 13.
 
+**Why is the pod locked down (`securityContext`, no service account token, size limits)?**
+The pod runs code the AI wrote and packages npm downloaded. If that code is bad, it should be able to harm as little as possible: every container runs as a non-root user with **all Linux capabilities dropped**, **no privilege escalation** (setuid binaries can't gain root) and the default **seccomp** filter. `automountServiceAccountToken: false` means there is no Kubernetes API token in the pod to steal. The `emptyDir` volumes have size limits (`workspace` 3Gi, `sync` 200Mi) and the app container has CPU, memory (1536Mi: `next dev` + `npm ci`) and disk limits, so one project can't fill or starve the node.
+
+**Why is the sync uploader a *native sidecar* in `pod.full.yml`?**
+On shutdown, ordinary containers all get SIGTERM at the same time, so the uploader could stop before the app container wrote its last bundle. A native sidecar (an init container with `restartPolicy: Always`, Kubernetes 1.29+) starts before the app container and is stopped **after** it, so its final flush always sees the last bundle.
+
 **Why is `/health` open?**
 Kubernetes's probes call it without a token, and it reveals nothing about the project.
 
@@ -644,13 +663,22 @@ Two commits running together would fight over git's lock file. A small queue run
 | Part (owner) | What it needs from this container |
 |---|---|
 | **Sync container** (Adnan, `pods/sync-container/`) | Mounts the volume **`sync`** at **`/sync`**. Init (`node src/hydrate.js`): puts this project's bundle, or the template for a new project, at **`/sync/repo.bundle`**. Main (`node src/uploader.js`): uploads `/sync/repo.bundle` to S3 whenever it changes. This server rebuilds that file after `POST /api/git/commit` and `POST /api/git/restore`. |
-| **Router** (teammate) | Pod and Service are named **`project-<mongoId>`**. `<id>.preview.…` goes to port **3000**, `<id>.fs.…` to port **8357**. Preview traffic needs WebSocket support (hot reload). |
+| **Router** (Sujal) | Pod and Service are named **`project-<mongoId>`**. `<id>.preview.…` goes to Service port **80** (→ 3000), `<id>.fs.…` to port **8357**. It must forward the `Authorization` header (or the preview cookie as a token) to 8357. Preview traffic needs WebSocket support (hot reload). Uses the same Secret `preview-auth-secret`. |
 | **Agent tools** (another student) | The tools only call this API: file tools use **`GET /api/fs/tree`**, **`GET /api/fs/files`**, **`PUT /api/fs/files`**, **`POST /api/fs/rename`**, **`DELETE /api/fs/files`**; the CLI tool uses **`POST /api/cli/exec`**. All endpoints live in this mini server. |
 | **Backend / AI agent** | Calls `PUT /api/fs/files` and `POST /api/cli/exec` while working, then `POST /api/git/commit` once per finished request. Uses `/api/git/history` and `/api/git/restore` for version history. |
 
 ### S3 and the sync container
 
 Everything to do with S3 lives in the **sync container** (Adnan's part, `pods/sync-container/`, PR #4): downloading the bundle at pod start, setting up new projects from the template, and uploading `/sync/repo.bundle` after every commit or restore. See its README for the S3 keys and settings. This container has **no S3 code and no AWS credentials**.
+
+### `pod.yml` and `pod.full.yml`
+
+- **`pods/pod.yml`** is the **local test pod** used by `./pods/test-k8s.sh`: a busybox init container copies the template bundle from a ConfigMap into `/sync`. No S3 needed.
+- **`pods/pod.full.yml`** is the **production pod for one project** (a template: replace `<PROJECT_ID>`, `<S3_BUCKET>`, `<AWS_REGION>`). Same app container and Service, plus Adnan's two containers from the `sync-container:latest` image, both mounting the `sync` volume at `/sync`:
+  1. `hydrate` (init container, `node src/hydrate.js`): downloads this project's bundle, or the template for a new project, to `/sync/repo.bundle`, then exits. The app container starts only after it succeeded.
+  2. `sync-container` (native sidecar, `node src/uploader.js`): uploads `/sync/repo.bundle` to S3 every time this server rebuilds it, and flushes once more on shutdown, after the app container has stopped.
+
+  Their settings are the names from `pods/sync-container/src/config/env.js`: `PROJECT_ID`, `S3_BUCKET`, `AWS_REGION`, optional `S3_ENDPOINT` and `S3_FORCE_PATH_STYLE`; AWS credentials come from the Secret `s3-credentials` (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), and **only** those two containers get them, never the app container where the user's code runs. Check it with `kubectl apply --dry-run=client -f pods/pod.full.yml`.
 
 The template bundle for new projects (`templates/nextjs/repo.bundle`) is also created and stored by the sync side.
 
@@ -691,13 +719,20 @@ Kubernetes **Service names must start with a letter**, and MongoDB ids start wit
 - Docker image builds and runs (startup from `/sync/repo.bundle`, `/health`, `/api/git/history`).
 - Auth: no token, wrong secret, expired, missing audience, broken token (all `401`), token for another project (`403`), valid token (`200`); refusing to start without settings; `AUTH_DISABLED=1` dev mode.
 - CORS: allowed origin gets the headers and a `204` preflight; other origins get none and a `403` preflight.
-- **The pod in Kubernetes** (Docker Desktop, `./pods/test-k8s.sh`): image loaded into the cluster, bundle seeded into the `sync` volume, pod Ready, `/health`, `401` without a token, `GET /api/fs/tree` with a token, `PUT /api/fs/files` changing the live preview, `POST /api/git/commit` updating the bundle in the `sync` volume, and `GET /api/git/history`. All passed.
+- Token rules: wrong issuer `401`, token without `exp` `401`, test tokens signed like the backend's (`sub`, `projectId`, `iss`, `aud`, `exp`).
+- Symlink escapes: `app/evil` → `/etc`: read, write (also into not-yet-existing subfolders), tree and rename all `400`; delete removes only the link.
+- Rename `lib/a` → `lib` with overwrite: `400`, `lib/a` still exists.
+- Partial `PUT` failure returns `written` and `failed`.
+- Startup: a leftover `project.tmp` and a `project/` without `.git` are replaced by a clean clone; a missing install marker runs `npm ci` again, a present one skips it; a missing `next` binary makes the server exit with code 1.
+- **The pod in Kubernetes** (Docker Desktop, `./pods/test-k8s.sh`), with the hardened pod spec and Service port 80: image loaded into the cluster, bundle seeded into the `sync` volume, pod Ready, `/health`, `401` without a token, `GET /api/fs/tree` with a token, `PUT /api/fs/files` changing the live preview, `POST /api/git/commit` updating the bundle in the `sync` volume, and `GET /api/git/history`, Service port 80 reaching `next dev`, and no service account token in the pod. All passed.
+- `kubectl apply --dry-run=client -f pods/pod.full.yml` (and a server-side dry run with real values).
 
 
 **Not part of this folder**
 - The sync container and all S3 code (Adnan), the router, the agent's file-system/CLI tools (they call this API), and creating pods from the backend on request.
 
 **Known limitations**
+- File changes (`PUT`, `DELETE`, rename) are not yet in the same queue as commits, restores and npm commands, so a commit could in theory capture half of a multi-file write; and if `npm install` fails after a restore, the restore answers `500` although it was already committed. Fix planned (deferred for now).
 - Every fresh pod runs `npm ci` (20–90 s), because bundles don't contain `node_modules`. A possible later improvement is baking the template's packages into the image.
 - The backend must create the tokens (snippet in the Authentication section) and share `PREVIEW_TOKEN_SECRET` with the pods.
 - The secret is removed from the environment of `next dev`, `npm` and `git`, but the user's code runs as the same user as this server and can still read it from `/proc/<pid>/environ`. The full fix is a team decision: asymmetric tokens (backend signs with a private key, pods verify with the public key) or a per-project key in each pod.
@@ -730,3 +765,12 @@ In the order it was built on the `feat/app-container` branch:
 | 18 | **Boilerplate and template bundle script handed over to the sync side** (Adnan) | The sync container owns the template end to end; this folder only consumes `/sync/repo.bundle` |
 | 19 | **`POST /api/fs/rename`** (files and folders, optional overwrite) | Atomic rename or move; safe for binary files, unlike write + delete |
 | 20 | **`PREVIEW_TOKEN_SECRET` removed from child processes' environment**; local **`.env`** with `npm start` / `npm run token` | The user's code, npm scripts and git hooks can't read the shared secret from their env; one-command local setup without `dotenv` |
+| 21 | **Team Secret `preview-auth-secret` / `PREVIEW_TOKEN_SECRET`** in `pod.yml` and `test-k8s.sh` | Same Secret as the router and backend; the test reuses it instead of replacing it |
+| 22 | **Service port 80 → 3000** | The router sends preview traffic to port 80 |
+| 23 | **Token checks: issuer `kodr`, `exp` required**; `make-token.js` signs like the backend | Match the backend's tokens; a token without expiry would work forever |
+| 24 | **Rename can't delete the folder that contains the source** | `lib/a` → `lib` with overwrite used to delete `lib/a` too |
+| 25 | **Symlink escape blocked** (real-path check in every file route) | A symlink inside the project could read or write outside it |
+| 26 | **Safe startup**: clone into `project.tmp` then rename; install marker; `next` spawn errors exit | A crash mid-clone or mid-install is redone instead of trusted |
+| 27 | **Partial `PUT` failure reports `written` and `failed`** | The caller knows which files are on disk |
+| 28 | **Pod hardening**: no SA token, non-root, no capabilities, seccomp, volume and resource limits | Limit what bad user code can do |
+| 29 | **`pod.full.yml`** with `hydrate` + native sidecar `sync-container` | Production pod with S3; the uploader stops after the app container |
