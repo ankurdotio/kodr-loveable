@@ -114,9 +114,12 @@ spec:
     app: kodr-preview
     project: test
   ports:
-    - name: preview      # router sends <id>.preview.example.com here
+    - name: http         # router sends <id>.preview.example.com here (PROJECT_SERVICE_PORT=80)
+      port: 80
+      targetPort: 3000
+    - name: preview      # same next dev on its own port (port-forward / direct testing)
       port: 3000
       targetPort: 3000
-    - name: control      # router sends <id>.fs.example.com here
+    - name: control      # router sends <id>.fs.example.com here (FS_SERVICE_PORT=8357)
       port: 8357
       targetPort: 8357
