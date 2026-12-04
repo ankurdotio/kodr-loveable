@@ -158,7 +158,8 @@ pods/
 │   ├── config.js         Paths, ports and auth settings (read from environment variables)
 │   ├── .env.example      Local settings template (copy to .env, which git ignores)
 │   ├── lib/
-│   │   ├── auth.js       Token check (JWT) and CORS for port 8357
+│   │   ├── auth.js       Token check (JWT) for port 8357
+│   │   ├── cors.js       CORS: which browser origins may call port 8357
 │   │   ├── git.js        Runs git safely, clones and writes the bundle atomically, one git operation at a time
 │   │   ├── project.js    Startup: clone from the bundle, npm ci (+ install marker)
 │   │   └── state.js      Shared state: phase (preparing / ready / stopping), next dev process
@@ -166,8 +167,9 @@ pods/
 │   │   ├── git.js        POST /api/git/commit, GET /api/git/history, POST /api/git/restore
 │   │   ├── cli.js        POST /api/cli/exec (allow-listed npm commands)
 │   │   └── fs.js         GET /api/fs/files, GET /api/fs/tree, PUT /api/fs/files, POST /api/fs/rename, DELETE /api/fs/files
-│   └── scripts/
-│       └── make-token.js Creates a test token
+│   ├── scripts/
+│   │   └── make-token.js Creates a test token
+│   └── test/             Unit tests (npm test, Node's built-in test runner)
 ├── Dockerfile            Builds the container image (Node 22 + git + tini)
 ├── .dockerignore         Keeps node_modules and build output out of the image
 ├── pod.yml               A test Pod + Service for Docker Desktop Kubernetes (busybox seeds the bundle, no S3)
@@ -234,7 +236,13 @@ For testing by hand, from `pods/server`: `npm run token <projectId> [expiresIn] 
 | Token without `exp` (it would never expire) | `401` `token has no expiry` |
 | Valid token for a **different** project | `403` `token is for a different project` |
 
-**CORS:** a browser page on another origin (the main app) may call this server only if its origin is listed in `ALLOWED_ORIGINS`. Preflight `OPTIONS` requests from listed origins get `204` with the CORS headers; others get `403`. There is never a `*` wildcard.
+**CORS** (`lib/cors.js`): a browser page on another origin (the main app) may call this server only if its origin is listed in `ALLOWED_ORIGINS`. Preflight `OPTIONS` requests from listed origins get `204` with the CORS headers; others get `403`. There is never a `*` wildcard.
+- Origins are compared **normalized** on both sides (trimmed, lowercase, no trailing `/`), so `HTTP://App.Localhost/` in the setting matches the browser's `http://app.localhost`. Empty entries and duplicates are ignored. The response echoes the origin exactly as the browser sent it.
+- A broken setting (`*`, a path like `https://x.com/app`, not an http(s) origin, a bad header name) makes the server **refuse to start** with a clear message, instead of silently blocking or allowing the wrong sites.
+- Allowed request headers are always `Authorization, Content-Type`; `ALLOWED_HEADERS` adds more (e.g. `X-Request-Id`).
+- `CORS_ALLOW_CREDENTIALS=true` adds `Access-Control-Allow-Credentials: true` (needed only if the frontend sends cookies, e.g. the `previewToken` cookie, to the fs domain). Off by default.
+- Every response has `Vary: Origin`, so caches never mix answers for different sites.
+- In the cluster the **router** answers CORS for `<id>.fs.…` with its own list, `FS_ALLOWED_ORIGINS` (`http://app.localhost,http://localhost:5173` today). Keep both lists the same; the pod's list matters when it is called directly (local dev, port-forward).
 
 All `curl` examples below leave the header out for readability. Add `-H "Authorization: Bearer $TOKEN"`, or run the server with `AUTH_DISABLED=1` for local development.
 
@@ -411,7 +419,9 @@ Set with environment variables. The Docker image and `pod.yml` already set them.
 | `CONTROL_PORT` | `8357` | Port for the mini HTTP server. |
 | `PROJECT_ID` | — (**required**) | This pod's project id. Tokens must be for this project. |
 | `PREVIEW_TOKEN_SECRET` | — (**required**, ≥ 32 chars) | Secret shared with the backend and the router to verify tokens. In Kubernetes it comes from the team Secret **`preview-auth-secret`**, key **`PREVIEW_TOKEN_SECRET`** (`k8s/preview-auth-secret.example.yml`). |
-| `ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed by CORS, e.g. `https://example.com,http://localhost:5173`. |
+| `ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed by CORS, e.g. `https://example.com,http://localhost:5173`. Normalized (case, spaces, trailing `/`); no wildcards or paths. `pod.yml` / `pod.full.yml` set `http://localhost:5173,http://app.localhost`. |
+| `ALLOWED_HEADERS` | empty | Extra request headers the browser may send, besides `Authorization, Content-Type`. |
+| `CORS_ALLOW_CREDENTIALS` | off | `true` lets the browser send cookies (`Access-Control-Allow-Credentials: true`). |
 | `AUTH_DISABLED` | unset | `1` turns the token check off. **Local development only.** |
 
 The server **refuses to start** without `PROJECT_ID` and a valid `PREVIEW_TOKEN_SECRET`, unless `AUTH_DISABLED=1`. A forgotten setting can never leave the API open by accident.
@@ -700,7 +710,8 @@ Kubernetes **Service names must start with a letter**, and MongoDB ids start wit
 | `.env: not found` on `npm start` | No `.env` yet | In `pods/server`: `cp .env.example .env` and fill in the secret |
 | `401 missing token` / `invalid token` | No or wrong `Authorization` header, or expired | Create a fresh token with the same secret as the server |
 | `403 token is for a different project` | Token's `projectId` doesn't match the pod's `PROJECT_ID` | Create the token for this project |
-| Browser: "blocked by CORS policy" | The page's origin isn't in `ALLOWED_ORIGINS` | Add the exact origin (scheme + host + port) |
+| Browser: "blocked by CORS policy" | The page's origin isn't in `ALLOWED_ORIGINS` (or, through the router, in its `FS_ALLOWED_ORIGINS`) | Add the origin (scheme + host + port) to both lists |
+| `ALLOWED_ORIGINS must not contain wildcards` / `must be scheme://host[:port]` on startup | A `*` or a path in the CORS setting | Use exact origins like `https://app.example.com` |
 | `command not found` for a path command | Wrong folder | Run from the repo root |
 | Pod shows `ErrImageNeverPull` | The cluster can't see your locally built image (Docker Desktop's "kind" Kubernetes keeps its own image store per node) | `./pods/test-k8s.sh` copies the image in automatically. By hand: `docker save kodr-preview:dev \| docker exec -i desktop-control-plane ctr -n k8s.io images import -` |
 
@@ -718,7 +729,7 @@ Kubernetes **Service names must start with a letter**, and MongoDB ids start wit
 - A new pod restoring from only the bundle, the missing-bundle error, and graceful shutdown.
 - Docker image builds and runs (startup from `/sync/repo.bundle`, `/health`, `/api/git/history`).
 - Auth: no token, wrong secret, expired, missing audience, broken token (all `401`), token for another project (`403`), valid token (`200`); refusing to start without settings; `AUTH_DISABLED=1` dev mode.
-- CORS: allowed origin gets the headers and a `204` preflight; other origins get none and a `403` preflight.
+- CORS: allowed origin gets the headers and a `204` preflight; other origins get none and a `403` preflight. Unit tests (`npm test`) for origin normalization, wildcard/path rejection, extra headers, credentials and `Vary`; a live check with `http://app.localhost` and a messy setting (`http://localhost:5173/, HTTP://App.Localhost ,,`).
 - Token rules: wrong issuer `401`, token without `exp` `401`, test tokens signed like the backend's (`sub`, `projectId`, `iss`, `aud`, `exp`).
 - Symlink escapes: `app/evil` → `/etc`: read, write (also into not-yet-existing subfolders), tree and rename all `400`; delete removes only the link.
 - Rename `lib/a` → `lib` with overwrite: `400`, `lib/a` still exists.
@@ -774,3 +785,4 @@ In the order it was built on the `feat/app-container` branch:
 | 27 | **Partial `PUT` failure reports `written` and `failed`** | The caller knows which files are on disk |
 | 28 | **Pod hardening**: no SA token, non-root, no capabilities, seccomp, volume and resource limits | Limit what bad user code can do |
 | 29 | **`pod.full.yml`** with `hydrate` + native sidecar `sync-container` | Production pod with S3; the uploader stops after the app container |
+| 30 | **CORS made robust** (`lib/cors.js`): normalized origins, startup check, optional `ALLOWED_HEADERS` / `CORS_ALLOW_CREDENTIALS`, `Vary: Origin` always, `http://app.localhost` allowed, unit tests | A trailing `/` or capital letter no longer breaks the match; new domains, headers or cookie login need only a setting, not code |
