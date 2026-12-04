@@ -160,7 +160,7 @@ pods/
 │   ├── lib/
 │   │   ├── auth.js       Token check (JWT) for port 8357
 │   │   ├── cors.js       CORS: which browser origins may call port 8357
-│   │   ├── git.js        Runs git safely, clones and writes the bundle atomically, one git operation at a time
+│   │   ├── git.js        Runs git safely, clones and writes the bundle atomically; the queue (one change at a time)
 │   │   ├── project.js    Startup: clone from the bundle, npm ci (+ install marker)
 │   │   └── state.js      Shared state: phase (preparing / ready / stopping), next dev process
 │   ├── routes/
@@ -286,6 +286,9 @@ curl -X POST localhost:8357/api/git/restore -H "Content-Type: application/json" 
 ```json
 { "ok": true, "restored": true, "sha": "188849e", "from": "7cda373", "depsChanged": false }
 ```
+- If that version needs different packages (`depsChanged: true`), `npm install` runs after the restore. If npm fails (e.g. a package no longer exists), the restore **still succeeded** and the answer is still `200`, with the reason added:
+  `{ "ok": true, "restored": true, "sha": "8d289cf", "from": "399b5c2", "depsChanged": true, "installError": "Command failed: npm install … E404 …" }`
+  (the last 2,000 characters of npm's output). The install marker stays missing, so the next container start installs again; or fix `package.json` and run `npm install` via `/api/cli/exec`.
 - Already at that version: `{ "ok": true, "restored": false, "reason": "already at that version" }`
 - Unknown version: `404`. Not a valid id: `400`.
 
@@ -325,7 +328,7 @@ curl -X PUT localhost:8357/api/fs/files -H "Content-Type: application/json" \
 ```json
 { "ok": true, "written": ["app/page.js"] }
 ```
-Folders are created as needed (`app/about/page.js` creates `app/about/`). **All-or-nothing check:** if any file in the batch has a bad path or non-string content, nothing is written (`400`). If a write still fails on disk (for example, a file sits where a folder is needed, or the volume is full), the answer says exactly what happened, so the caller can fix or retry:
+Folders are created as needed (`app/about/page.js` creates `app/about/`). Writes wait their turn in the same queue as commits, restores and npm commands (see section 10). **All-or-nothing check:** if any file in the batch has a bad path or non-string content, nothing is written (`400`). If a write still fails on disk (for example, a file sits where a folder is needed, or the volume is full), the answer says exactly what happened, so the caller can fix or retry:
 ```json
 { "ok": false, "error": "EEXIST: …", "written": ["lib/one.js"], "failed": "app/page.js/x.js" }
 ```
@@ -394,7 +397,7 @@ Allowed flags: `-D`, `--save-dev`, `-E`, `--save-exact`, `-S`, `--save`, `--no-a
 **Result**
 - `ok` is `true` only if the command exited with code 0 and didn't time out. A failing command still returns HTTP 200 with `ok: false`, its `exitCode` and `stderr`, so the AI can read the error.
 - `stdout` / `stderr` keep the last 20,000 characters.
-- Commands run **one at a time**, together with git operations, so `npm install` never changes `package.json` in the middle of a commit.
+- Commands run **one at a time**, in the same queue as commits, restores and file changes, so `npm install` never changes `package.json` in the middle of a commit.
 - After installing, call `/api/git/commit` so the new `package.json` is saved in the version history.
 
 ### Errors
@@ -663,8 +666,11 @@ Kubernetes's probes call it without a token, and it reveals nothing about the pr
 **Why does `/api/cli/exec` only allow a short list of npm commands?**
 The commands come from the AI. An open "run anything" endpoint would let a bad or confused request delete files, start servers that clash with `next dev`, or download code from anywhere. A fixed list, checked argument by argument and run without a shell, keeps the useful part (installing packages) and blocks the rest. New commands can be added to the list in `routes/cli.js` when needed.
 
-**Why one git operation at a time?**
-Two commits running together would fight over git's lock file. A small queue runs them in order.
+**Why one change at a time (the queue)?**
+Two commits running together would fight over git's lock file. And if the AI writes 3 files while a commit runs, the commit could save only 1 or 2 of them (a half change in the history), or `npm install` could rewrite `package.json` in the middle of a commit. So everything that **changes** the project goes through one small queue (`serialized()` in `lib/git.js`) and runs in order: commit, restore, `/api/cli/exec`, `PUT /api/fs/files`, `DELETE /api/fs/files` and `POST /api/fs/rename`. Reads (`tree`, `files`) and `/health` never wait. Checked: with `npm install` running, a `PUT`, a rename and a `DELETE` sent at the same time finished only after npm, while a read and `/health` answered in under 0.1 s.
+
+**Why does a restore answer `200` with `installError` when npm fails?**
+By the time npm runs, the restore is already committed and the bundle is written: the restore *did* happen. Answering `500` made it look like it failed, so a caller would try again and create another "Restore to …" commit. Now the answer says both facts: restored, and why the packages could not be installed.
 
 ---
 
@@ -734,6 +740,7 @@ Kubernetes **Service names must start with a letter**, and MongoDB ids start wit
 - Symlink escapes: `app/evil` → `/etc`: read, write (also into not-yet-existing subfolders), tree and rename all `400`; delete removes only the link.
 - Rename `lib/a` → `lib` with overwrite: `400`, `lib/a` still exists.
 - Partial `PUT` failure returns `written` and `failed`.
+- The queue: file changes wait for a running `npm install`; reads and `/health` don't. A restore to a version with a missing npm package answers `200` with `installError`, and a restore back reinstalls and writes the marker again.
 - Startup: a leftover `project.tmp` and a `project/` without `.git` are replaced by a clean clone; a missing install marker runs `npm ci` again, a present one skips it; a missing `next` binary makes the server exit with code 1.
 - **The pod in Kubernetes** (Docker Desktop, `./pods/test-k8s.sh`), with the hardened pod spec and Service port 80: image loaded into the cluster, bundle seeded into the `sync` volume, pod Ready, `/health`, `401` without a token, `GET /api/fs/tree` with a token, `PUT /api/fs/files` changing the live preview, `POST /api/git/commit` updating the bundle in the `sync` volume, and `GET /api/git/history`, Service port 80 reaching `next dev`, and no service account token in the pod. All passed.
 - `kubectl apply --dry-run=client -f pods/pod.full.yml` (and a server-side dry run with real values).
@@ -743,7 +750,6 @@ Kubernetes **Service names must start with a letter**, and MongoDB ids start wit
 - The sync container and all S3 code (Adnan), the router, the agent's file-system/CLI tools (they call this API), and creating pods from the backend on request.
 
 **Known limitations**
-- File changes (`PUT`, `DELETE`, rename) are not yet in the same queue as commits, restores and npm commands, so a commit could in theory capture half of a multi-file write; and if `npm install` fails after a restore, the restore answers `500` although it was already committed. Fix planned (deferred for now).
 - Every fresh pod runs `npm ci` (20–90 s), because bundles don't contain `node_modules`. A possible later improvement is baking the template's packages into the image.
 - The backend must create the tokens (snippet in the Authentication section) and share `PREVIEW_TOKEN_SECRET` with the pods.
 - The secret is removed from the environment of `next dev`, `npm` and `git`, but the user's code runs as the same user as this server and can still read it from `/proc/<pid>/environ`. The full fix is a team decision: asymmetric tokens (backend signs with a private key, pods verify with the public key) or a per-project key in each pod.
@@ -786,3 +792,5 @@ In the order it was built on the `feat/app-container` branch:
 | 28 | **Pod hardening**: no SA token, non-root, no capabilities, seccomp, volume and resource limits | Limit what bad user code can do |
 | 29 | **`pod.full.yml`** with `hydrate` + native sidecar `sync-container` | Production pod with S3; the uploader stops after the app container |
 | 30 | **CORS made robust** (`lib/cors.js`): normalized origins, startup check, optional `ALLOWED_HEADERS` / `CORS_ALLOW_CREDENTIALS`, `Vary: Origin` always, `http://app.localhost` allowed, unit tests | A trailing `/` or capital letter no longer breaks the match; new domains, headers or cookie login need only a setting, not code |
+| 31 | **File changes in the same queue** as commit, restore and npm | A commit never saves half of a multi-file change |
+| 32 | **Restore + failed npm → `200` with `installError`** | The restore did succeed; a `500` made callers repeat it |
