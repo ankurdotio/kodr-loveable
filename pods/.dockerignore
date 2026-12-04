@@ -5,6 +5,8 @@
 **/.DS_Store
 # local secrets (pods/server/.env) must never be copied into the image
 **/.env
+# unit tests are not needed in the image
+server/test
 pod.yml
 README.md
 test-k8s.sh

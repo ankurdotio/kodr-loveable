@@ -4,19 +4,27 @@
 import express from "express";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { WORKSPACE, PROJECT_DIR, NEXT_PORT, CONTROL_PORT } from "./config.js";
+import { WORKSPACE, PROJECT_DIR, NEXT_PORT, CONTROL_PORT, CORS_ENV } from "./config.js";
 import { state } from "./lib/state.js";
 import { prepareProject } from "./lib/project.js";
 import { gitRoutes } from "./routes/git.js";
 import { fsRoutes } from "./routes/fs.js";
 import { cliRoutes } from "./routes/cli.js";
-import { cors, requireAuth, checkAuthConfig } from "./lib/auth.js";
+import { requireAuth, checkAuthConfig } from "./lib/auth.js";
+import { makeCors, parseOrigins, parseHeaders, parseBool } from "./lib/cors.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Refuse to start without auth settings (unless AUTH_DISABLED=1 for local development)
+// or with a broken CORS setting (a typo there would silently block or allow the wrong sites).
+let cors;
 try {
   checkAuthConfig();
+  cors = makeCors({
+    origins: parseOrigins(CORS_ENV.origins),
+    headers: parseHeaders(CORS_ENV.headers),
+    credentials: parseBool(CORS_ENV.credentials),
+  });
 } catch (err) {
   console.error(`[mini] ${err.message}`);
   process.exit(1);

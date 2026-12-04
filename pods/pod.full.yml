@@ -127,8 +127,13 @@ spec:
             secretKeyRef:
               name: preview-auth-secret
               key: PREVIEW_TOKEN_SECRET
-        - name: ALLOWED_ORIGINS        # browser origins of the main app (CORS)
-          value: "http://localhost:5173"
+        - name: ALLOWED_ORIGINS        # browser origins of the main app (CORS), comma-separated.
+          value: "http://localhost:5173,http://app.localhost"   # keep in step with the router's FS_ALLOWED_ORIGINS; add the real domain here
+        # Optional (defaults keep today's behaviour):
+        # - name: ALLOWED_HEADERS      # extra request headers besides Authorization, Content-Type
+        #   value: "X-Request-Id"
+        # - name: CORS_ALLOW_CREDENTIALS  # "true" only if the frontend sends cookies to the fs domain
+        #   value: "true"
       volumeMounts:
         - name: workspace
           mountPath: /workspace

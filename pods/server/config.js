@@ -30,9 +30,13 @@ export const TOKEN_AUDIENCE = "kodr-preview";
 export const TOKEN_ISSUER = "kodr";
 // Only for local development: AUTH_DISABLED=1 turns the token check off.
 export const AUTH_DISABLED = process.env.AUTH_DISABLED === "1";
-// Browser origins allowed to call this server (CORS), comma-separated,
-// e.g. "https://example.com,http://localhost:5173"
-export const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "")
-  .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean);
+// CORS settings, as raw strings; lib/cors.js checks and parses them at startup.
+//   ALLOWED_ORIGINS        browser origins allowed to call this server, comma-separated,
+//                          e.g. "https://example.com,http://localhost:5173"
+//   ALLOWED_HEADERS        extra request headers to allow besides Authorization, Content-Type
+//   CORS_ALLOW_CREDENTIALS "true" lets the browser send cookies (default: off)
+export const CORS_ENV = {
+  origins: process.env.ALLOWED_ORIGINS || "",
+  headers: process.env.ALLOWED_HEADERS || "",
+  credentials: process.env.CORS_ALLOW_CREDENTIALS || "",
+};
