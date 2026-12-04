@@ -1,0 +1,179 @@
+# The REAL preview pod for one project, with Adnan's sync containers (pods/sync-container).
+# Template: replace every <PROJECT_ID> (the project's MongoDB id), <S3_BUCKET> and <AWS_REGION>.
+# For local testing without S3 use pods/pod.yml (busybox seed-bundle) and ./pods/test-k8s.sh.
+#
+# Needs in the namespace:
+#   secret/preview-auth-secret  key PREVIEW_TOKEN_SECRET  (shared with backend + router, k8s/preview-auth-secret.example.yml)
+#   secret/s3-credentials       keys AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+#     kubectl create secret generic s3-credentials \
+#       --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
+#   images kodr-preview:dev (docker build -t kodr-preview:dev ./pods)
+#          sync-container:latest (docker build -t sync-container:latest ./pods/sync-container)
+#
+# How the containers work together (shared "sync" volume, /sync/repo.bundle):
+#   1. hydrate (init)          downloads this project's bundle from S3, or the default template
+#                              bundle for a new project, into /sync, then exits.
+#   2. sync-container (native  starts after hydrate and keeps running: uploads /sync/repo.bundle
+#      sidecar)                to S3 whenever the app container rebuilds it (after every commit).
+#   3. app                     clones /sync/repo.bundle into /workspace, runs next dev + the API.
+# Native sidecars (initContainers with restartPolicy: Always) are stopped AFTER the app
+# container on shutdown, so the uploader's final flush always sees the last bundle.
+# Needs Kubernetes 1.29+ (native sidecars on by default).
+#
+# Check:  kubectl apply --dry-run=client -f pods/pod.full.yml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: project-<PROJECT_ID>   # Kubernetes names must start with a letter (MongoDB ids may not)
+  labels:
+    app: kodr-preview
+    project: "<PROJECT_ID>"
+spec:
+  # The user's own code runs in this pod: it never needs the Kubernetes API
+  automountServiceAccountToken: false
+  securityContext:
+    runAsUser: 1000          # same user in every container (node in both images),
+    runAsGroup: 1000         # so they can read/write each other's files
+    fsGroup: 1000            # volumes are group-owned by 1000
+  terminationGracePeriodSeconds: 30
+
+  volumes:
+    - name: sync             # SHARED: holds repo.bundle (hydrate, sync-container, app)
+      emptyDir:
+        sizeLimit: 200Mi
+    - name: workspace        # app container only: the cloned Next.js project
+      emptyDir:
+        sizeLimit: 3Gi
+
+  initContainers:
+    # 1. Download the project's bundle (or the default template) from S3 into /sync
+    - name: hydrate
+      image: sync-container:latest
+      imagePullPolicy: IfNotPresent
+      command: ["node", "src/hydrate.js"]
+      env: &syncEnv          # variable names from pods/sync-container/src/config/env.js
+        - name: PROJECT_ID
+          value: "<PROJECT_ID>"
+        - name: S3_BUCKET
+          value: "<S3_BUCKET>"
+        - name: AWS_REGION
+          value: "<AWS_REGION>"
+        # Optional, for S3-compatible storage (MinIO, LocalStack):
+        # - name: S3_ENDPOINT
+        #   value: "http://minio:9000"
+        # - name: S3_FORCE_PATH_STYLE
+        #   value: "true"
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: s3-credentials
+              key: AWS_ACCESS_KEY_ID
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: s3-credentials
+              key: AWS_SECRET_ACCESS_KEY
+      volumeMounts:
+        - name: sync
+          mountPath: /sync
+      securityContext: &hardened
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+
+    # 2. Native sidecar: keeps running next to the app, uploads every new bundle to S3.
+    #    Listed after hydrate, so it starts only once the bundle is in place.
+    - name: sync-container
+      image: sync-container:latest
+      imagePullPolicy: IfNotPresent
+      restartPolicy: Always
+      command: ["node", "src/uploader.js"]
+      env: *syncEnv
+      volumeMounts:
+        - name: sync
+          mountPath: /sync
+      securityContext: *hardened
+      resources:             # numbers from pods/sync-container/README.md
+        requests:
+          cpu: 25m
+          memory: 48Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+
+  containers:
+    # 3. Same app container as pods/pod.yml. No AWS credentials here: the user's code runs here.
+    - name: app
+      image: kodr-preview:dev
+      imagePullPolicy: IfNotPresent
+      securityContext: *hardened
+      ports:
+        - name: preview
+          containerPort: 3000          # next dev
+        - name: control
+          containerPort: 8357          # mini HTTP server
+      env:
+        - name: WORKSPACE
+          value: /workspace
+        - name: SYNC_DIR
+          value: /sync
+        - name: PROJECT_ID             # tokens must carry this projectId
+          value: "<PROJECT_ID>"
+        - name: PREVIEW_TOKEN_SECRET   # same Secret the backend and the router use
+          valueFrom:
+            secretKeyRef:
+              name: preview-auth-secret
+              key: PREVIEW_TOKEN_SECRET
+        - name: ALLOWED_ORIGINS        # browser origins of the main app (CORS), comma-separated.
+          value: "http://localhost:5173,http://app.localhost"   # keep in step with the router's FS_ALLOWED_ORIGINS; add the real domain here
+        # Optional (defaults keep today's behaviour):
+        # - name: ALLOWED_HEADERS      # extra request headers besides Authorization, Content-Type
+        #   value: "X-Request-Id"
+        # - name: CORS_ALLOW_CREDENTIALS  # "true" only if the frontend sends cookies to the fs domain
+        #   value: "true"
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+        - name: sync
+          mountPath: /sync
+      livenessProbe:                   # mini server alive? (answers during npm ci too)
+        httpGet:
+          path: /health
+          port: 8357
+        initialDelaySeconds: 5
+        periodSeconds: 10
+      readinessProbe:                  # send traffic only once next dev is listening
+        tcpSocket:
+          port: 3000
+        periodSeconds: 5
+      resources:                       # next dev + npm ci need the memory
+        requests:
+          cpu: 250m
+          memory: 512Mi
+          ephemeral-storage: 1Gi
+        limits:
+          cpu: "1"
+          memory: 1536Mi
+          ephemeral-storage: 3Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: project-<PROJECT_ID>   # the router must target this name (k8s/router-deployment.yml)
+spec:
+  selector:
+    app: kodr-preview
+    project: "<PROJECT_ID>"
+  ports:
+    - name: http               # router: <id>.preview.example.com → port 80 (PROJECT_SERVICE_PORT)
+      port: 80
+      targetPort: 3000
+    - name: preview            # next dev directly (port-forward / testing)
+      port: 3000
+      targetPort: 3000
+    - name: control            # router: <id>.fs.example.com → 8357 (FS_SERVICE_PORT)
+      port: 8357
+      targetPort: 8357

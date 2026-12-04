@@ -54,10 +54,18 @@ step "Creating ConfigMap (bundle) and Secret (token key)"
 kubectl delete pod project-test --ignore-not-found --wait=true >/dev/null
 kubectl delete configmap default-bundle --ignore-not-found >/dev/null
 kubectl create configmap default-bundle --from-file=repo.bundle="$BUNDLE" >/dev/null
-SECRET=$(openssl rand -hex 32)
-kubectl delete secret preview-token --ignore-not-found >/dev/null
-kubectl create secret generic preview-token --from-literal=secret="$SECRET" >/dev/null
-pass "configmap/default-bundle, secret/preview-token"
+# The Secret is shared with the backend and the router (k8s/preview-auth-secret.example.yml).
+# Reuse it if it already exists (don't break a router running in the same cluster);
+# otherwise create it with a random key and remove it again on --cleanup.
+CREATED_SECRET=false
+if ! kubectl get secret preview-auth-secret >/dev/null 2>&1; then
+  kubectl create secret generic preview-auth-secret \
+    --from-literal=PREVIEW_TOKEN_SECRET="$(openssl rand -hex 32)" >/dev/null
+  CREATED_SECRET=true
+fi
+SECRET=$(kubectl get secret preview-auth-secret -o jsonpath='{.data.PREVIEW_TOKEN_SECRET}' | base64 --decode)
+[[ ${#SECRET} -ge 32 ]] || fail "secret/preview-auth-secret has no PREVIEW_TOKEN_SECRET of 32+ characters"
+pass "configmap/default-bundle, secret/preview-auth-secret ($($CREATED_SECRET && echo created || echo reused))"
 
 step "Starting the pod"
 kubectl apply -f pods/pod.yml >/dev/null
@@ -70,12 +78,13 @@ if ! kubectl wait --for=condition=Ready pod/project-test --timeout=300s >/dev/nu
 fi
 pass "pod/project-test is Ready"
 
-step "Port-forwarding 3000 and 8357"
-kubectl port-forward svc/project-test 3000:3000 8357:8357 >/tmp/kodr-pf.log 2>&1 &
+step "Port-forwarding 3000, 8357 and 80 (as 8080)"
+# Service port 80 is where the router sends preview traffic; 8080 locally (80 needs root)
+kubectl port-forward svc/project-test 3000:3000 8357:8357 8080:80 >/tmp/kodr-pf.log 2>&1 &
 PF_PID=$!
 trap 'kill $PF_PID 2>/dev/null || true' EXIT
 for _ in $(seq 1 20); do curl -s localhost:8357/health >/dev/null 2>&1 && break; sleep 1; done
-pass "localhost:3000 (preview) and localhost:8357 (API)"
+pass "localhost:3000 (preview), localhost:8357 (API), localhost:8080 (Service port 80)"
 
 step "Testing"
 ( cd pods/server && [[ -d node_modules/jsonwebtoken ]] || npm install --silent )
@@ -84,6 +93,9 @@ AUTH=(-H "Authorization: Bearer $TOKEN")
 JSON=(-H "Content-Type: application/json")
 
 curl -sf localhost:8357/health | grep -q '"phase":"ready"' && pass "/health ready" || fail "/health"
+[[ $(curl -s -o /dev/null -w '%{http_code}' localhost:8080/) == 200 ]] && pass "Service port 80 → next dev" || fail "Service port 80"
+kubectl exec project-test -c app -- test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token \
+  && pass "no service account token in the pod" || fail "service account token is mounted"
 [[ $(curl -s -o /dev/null -w '%{http_code}' localhost:8357/api/fs/tree) == 401 ]] && pass "no token → 401" || fail "auth not enforced"
 curl -sf "${AUTH[@]}" localhost:8357/api/fs/tree | grep -q 'app/page.js' && pass "GET /api/fs/tree with token" || fail "/api/fs/tree"
 curl -sf "${AUTH[@]}" "${JSON[@]}" -X PUT localhost:8357/api/fs/files \
@@ -101,10 +113,11 @@ curl -sf "${AUTH[@]}" localhost:8357/api/git/history | grep -q "Hello from the p
 step "Done"
 if $CLEANUP; then
   kubectl delete -f pods/pod.yml --wait=false >/dev/null
-  kubectl delete configmap/default-bundle secret/preview-token >/dev/null
+  kubectl delete configmap/default-bundle >/dev/null
+  $CREATED_SECRET && kubectl delete secret/preview-auth-secret >/dev/null
   pass "cleaned up"
 else
   echo "  The pod is still running. Preview: open http://localhost:3000 after:"
   echo "    kubectl port-forward svc/project-test 3000:3000 8357:8357"
-  echo "  Remove it with:  kubectl delete -f pods/pod.yml && kubectl delete configmap/default-bundle secret/preview-token"
+  echo "  Remove it with:  kubectl delete -f pods/pod.yml && kubectl delete configmap/default-bundle secret/preview-auth-secret"
 fi

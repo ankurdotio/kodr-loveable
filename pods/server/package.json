@@ -4,7 +4,9 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node --env-file=.env server.js",
+    "token": "node --env-file=.env scripts/make-token.js",
+    "test": "node --test test/"
   },
   "keywords": [],
   "author": "",

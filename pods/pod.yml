@@ -1,4 +1,5 @@
 # One preview pod + its Service, for local testing in Docker Desktop's Kubernetes.
+# The production pod (with the S3 sync containers) is pods/pod.full.yml.
 # Real pods are named project-<mongoId>; this test uses project-test.
 #
 # Easiest: run  ./pods/test-k8s.sh  (does all of the below and tests the pod).
@@ -6,7 +7,7 @@
 # By hand:
 #   (put the template bundle from the sync side at pods/.dist/repo.bundle)
 #   kubectl create configmap default-bundle --from-file=repo.bundle=pods/.dist/repo.bundle
-#   kubectl create secret generic preview-token --from-literal=secret=$(openssl rand -hex 32)
+#   kubectl create secret generic preview-auth-secret --from-literal=PREVIEW_TOKEN_SECRET=$(openssl rand -hex 32)
 #   docker build -t kodr-preview:dev ./pods
 #   kubectl apply -f pods/pod.yml
 apiVersion: v1
@@ -17,6 +18,9 @@ metadata:
     app: kodr-preview
     project: test
 spec:
+  # The user's own code runs in this pod (next dev, npm scripts): it never needs to talk
+  # to the Kubernetes API, so don't give it a service account token.
+  automountServiceAccountToken: false
   securityContext:
     runAsUser: 1000          # same user in every container,
     runAsGroup: 1000         # so they can read/write each other's files
@@ -25,9 +29,11 @@ spec:
 
   volumes:
     - name: sync             # SHARED: holds repo.bundle. Mounted in the app container
-      emptyDir: {}           # and in the sync containers (init + main).
+      emptyDir:              # and in the sync containers (init + main).
+        sizeLimit: 200Mi     # a bundle is small; stops a runaway write from filling the node
     - name: workspace        # app container only: the cloned Next.js project
-      emptyDir: {}           # (survives container restarts; no npm ci again)
+      emptyDir:              # (survives container restarts; no npm ci again)
+        sizeLimit: 3Gi       # project + node_modules + .next cache
     - name: default-bundle   # TEST ONLY: the template bundle from a ConfigMap
       configMap:
         name: default-bundle
@@ -45,18 +51,28 @@ spec:
           mountPath: /sync
         - name: default-bundle
           mountPath: /seed
+      securityContext:                 # no root, no extra Linux capabilities, no setuid tricks
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
 
-    # REAL POD: Adnan's sync init container (pods/sync-container) replaces seed-bundle:
-    # - name: hydrate
-    #   image: sync-container:latest
-    #   command: ["node", "src/hydrate.js"]
-    #   volumeMounts: [{ name: sync, mountPath: /sync }]
-    #   env: PROJECT_ID, S3_BUCKET, AWS_REGION (+ AWS credentials)
+    # REAL POD: Adnan's "hydrate" init container (pods/sync-container) replaces seed-bundle.
+    # See pods/pod.full.yml.
 
   containers:
     - name: app
       image: kodr-preview:dev
       imagePullPolicy: Never           # use the locally built image
+      securityContext:                 # no root, no extra Linux capabilities, no setuid tricks
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       ports:
         - name: preview
           containerPort: 3000          # next dev
@@ -69,13 +85,18 @@ spec:
           value: /sync
         - name: PROJECT_ID               # real pods: the project's MongoDB id
           value: test
-        - name: PREVIEW_TOKEN_SECRET     # same secret the backend signs tokens with
-          valueFrom:
+        - name: PREVIEW_TOKEN_SECRET     # same Secret the backend and the router use
+          valueFrom:                     # (k8s/preview-auth-secret.example.yml)
             secretKeyRef:
-              name: preview-token
-              key: secret
-        - name: ALLOWED_ORIGINS          # browser origins of the main app (CORS)
-          value: "http://localhost:5173"
+              name: preview-auth-secret
+              key: PREVIEW_TOKEN_SECRET
+        - name: ALLOWED_ORIGINS        # browser origins of the main app (CORS), comma-separated.
+          value: "http://localhost:5173,http://app.localhost"   # keep in step with the router's FS_ALLOWED_ORIGINS; add the real domain here
+        # Optional (defaults keep today's behaviour):
+        # - name: ALLOWED_HEADERS      # extra request headers besides Authorization, Content-Type
+        #   value: "X-Request-Id"
+        # - name: CORS_ALLOW_CREDENTIALS  # "true" only if the frontend sends cookies to the fs domain
+        #   value: "true"
       volumeMounts:
         - name: workspace
           mountPath: /workspace
@@ -91,19 +112,17 @@ spec:
         tcpSocket:
           port: 3000
         periodSeconds: 5
-      resources:
+      resources:                       # next dev + npm ci need the memory
         requests:
           cpu: 250m
           memory: 512Mi
+          ephemeral-storage: 1Gi
         limits:
-          memory: 2Gi
+          cpu: "1"
+          memory: 1536Mi
+          ephemeral-storage: 3Gi
 
-    # REAL POD: Adnan's sync container (watches /sync/repo.bundle, uploads to S3):
-    # - name: sync-container
-    #   image: sync-container:latest
-    #   command: ["node", "src/uploader.js"]
-    #   volumeMounts: [{ name: sync, mountPath: /sync }]
-    #   env: PROJECT_ID, S3_BUCKET, AWS_REGION (+ AWS credentials)
+    # REAL POD: plus Adnan's "sync-container" uploader as a native sidecar. See pods/pod.full.yml.
 ---
 apiVersion: v1
 kind: Service
@@ -114,9 +133,12 @@ spec:
     app: kodr-preview
     project: test
   ports:
-    - name: preview      # router sends <id>.preview.example.com here
+    - name: http         # router sends <id>.preview.example.com here (PROJECT_SERVICE_PORT=80)
+      port: 80
+      targetPort: 3000
+    - name: preview      # same next dev on its own port (port-forward / direct testing)
       port: 3000
       targetPort: 3000
-    - name: control      # router sends <id>.fs.example.com here
+    - name: control      # router sends <id>.fs.example.com here (FS_SERVICE_PORT=8357)
       port: 8357
       targetPort: 8357

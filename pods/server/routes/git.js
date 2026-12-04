@@ -85,10 +85,22 @@ gitRoutes.post("/restore", async (req, res) => {
     await git("commit", "--quiet", "-m", `Restore to ${short} (${subject})`);
     await writeBundle();
 
-    // An older version may need different packages
-    if (depsChanged) await installDependencies({ clean: false });
+    const sha = await headShort();
+    // The restore itself is complete here (committed + bundle written). An older version may
+    // need different packages; if npm fails, still report the restore as done, plus the error,
+    // so the caller doesn't think the restore failed and try it again. The install marker
+    // stays missing, so the next container start installs again.
+    if (depsChanged) {
+      try {
+        await installDependencies({ clean: false });
+      } catch (err) {
+        console.error("[mini] npm install after restore failed:", err.message);
+        const installError = err.message.slice(-2000); // npm output can be long; the end has the reason
+        return { status: 200, body: { ok: true, restored: true, sha, from: short, depsChanged, installError } };
+      }
+    }
 
-    return { status: 200, body: { ok: true, restored: true, sha: await headShort(), from: short, depsChanged } };
+    return { status: 200, body: { ok: true, restored: true, sha, from: short, depsChanged } };
   });
   res.status(result.status).json(result.body);
 });
