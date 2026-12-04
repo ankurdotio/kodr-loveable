@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_DIR } from "../config.js";
 import { state } from "../lib/state.js";
+import { serialized } from "../lib/git.js";
 
 export const fsRoutes = Router();
 
@@ -60,6 +61,16 @@ export async function realSafePath(relPath, { allowSymlink = false } = {}) {
     if (st?.isSymbolicLink()) throw new Error(`symlinks are not allowed: ${relPath}`);
   }
   return abs;
+}
+
+// Changes to files run in the same queue as commits, restores and npm commands
+// (serialized in lib/git.js), so a commit never captures half of a multi-file write and
+// npm never runs while files are being moved. Reads (tree, file) don't wait.
+// The callback returns { status, body }.
+const reply = (status, body) => ({ status, body });
+async function mutate(res, fn) {
+  const { status, body } = await serialized(fn);
+  res.status(status).json(body);
 }
 
 const toRel = (abs) => path.relative(PROJECT_DIR, abs).split(path.sep).join("/");
@@ -139,18 +150,20 @@ fsRoutes.put("/files", async (req, res) => {
 
   // 2. only then write them. A write can still fail on disk (full volume, a file where a
   // folder should be). Then tell the caller exactly which files were already written.
-  const written = [];
-  for (const [abs, content] of targets) {
-    try {
-      await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, content, "utf8");
-    } catch (err) {
-      console.error("[mini] write failed:", err.message);
-      return res.status(500).json({ ok: false, error: err.message, written, failed: toRel(abs) });
+  await mutate(res, async () => {
+    const written = [];
+    for (const [abs, content] of targets) {
+      try {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, content, "utf8");
+      } catch (err) {
+        console.error("[mini] write failed:", err.message);
+        return reply(500, { ok: false, error: err.message, written, failed: toRel(abs) });
+      }
+      written.push(toRel(abs));
     }
-    written.push(toRel(abs));
-  }
-  res.json({ ok: true, written });
+    return reply(200, { ok: true, written });
+  });
 });
 
 // DELETE /api/fs/files { paths: ["app/old/page.js", "app/old"] } → delete files or folders
@@ -169,15 +182,17 @@ fsRoutes.delete("/files", async (req, res) => {
     return res.status(400).json({ ok: false, error: err.message });
   }
 
-  const deleted = [];
-  const notFound = [];
-  for (const abs of targets) {
-    const exists = await fs.lstat(abs).catch(() => null); // lstat: a dangling link still counts
-    if (!exists) { notFound.push(toRel(abs)); continue; }
-    await fs.rm(abs, { recursive: true, force: true });
-    deleted.push(toRel(abs));
-  }
-  res.json({ ok: true, deleted, notFound });
+  await mutate(res, async () => {
+    const deleted = [];
+    const notFound = [];
+    for (const abs of targets) {
+      const exists = await fs.lstat(abs).catch(() => null); // lstat: a dangling link still counts
+      if (!exists) { notFound.push(toRel(abs)); continue; }
+      await fs.rm(abs, { recursive: true, force: true });
+      deleted.push(toRel(abs));
+    }
+    return reply(200, { ok: true, deleted, notFound });
+  });
 });
 
 // POST /api/fs/rename { from: "app/old.js", to: "app/new.js", overwrite?: false } → rename or move
@@ -198,31 +213,34 @@ fsRoutes.post("/rename", async (req, res) => {
   }
   if (src === dest) return res.status(400).json({ ok: false, error: "from and to are the same path" });
 
-  const srcStat = await fs.stat(src).catch(() => null);
-  if (!srcStat) return res.status(404).json({ ok: false, error: `not found: ${from}` });
+  // Checks and the move run in the queue: nothing may change these paths in between
+  await mutate(res, async () => {
+    const srcStat = await fs.stat(src).catch(() => null);
+    if (!srcStat) return reply(404, { ok: false, error: `not found: ${from}` });
 
-  // A folder cannot be moved inside itself (app → app/sub/app)
-  if (srcStat.isDirectory() && dest.startsWith(src + path.sep)) {
-    return res.status(400).json({ ok: false, error: `cannot move a folder inside itself: ${from} → ${to}` });
-  }
-
-  const destStat = await fs.stat(dest).catch(() => null);
-  // Replacing a folder that contains the source (lib/a → lib) would delete the source
-  // together with the folder before it is moved. Check before any fs.rm.
-  if (destStat?.isDirectory() && src.startsWith(dest + path.sep)) {
-    return res.status(400).json({ ok: false, error: `cannot replace a folder that contains the source: ${from} → ${to}` });
-  }
-  if (destStat) {
-    if (!overwrite) {
-      return res.status(409).json({ ok: false, error: `already exists: ${to} (send overwrite: true to replace it)` });
+    // A folder cannot be moved inside itself (app → app/sub/app)
+    if (srcStat.isDirectory() && dest.startsWith(src + path.sep)) {
+      return reply(400, { ok: false, error: `cannot move a folder inside itself: ${from} → ${to}` });
     }
-    if (destStat.isDirectory() !== srcStat.isDirectory()) {
-      return res.status(409).json({ ok: false, error: `cannot replace a ${destStat.isDirectory() ? "folder" : "file"} with a ${srcStat.isDirectory() ? "folder" : "file"}: ${to}` });
-    }
-    await fs.rm(dest, { recursive: true, force: true });
-  }
 
-  await fs.mkdir(path.dirname(dest), { recursive: true });
-  await fs.rename(src, dest);
-  res.json({ ok: true, from: toRel(src), to: toRel(dest), type: srcStat.isDirectory() ? "folder" : "file" });
+    const destStat = await fs.stat(dest).catch(() => null);
+    // Replacing a folder that contains the source (lib/a → lib) would delete the source
+    // together with the folder before it is moved. Check before any fs.rm.
+    if (destStat?.isDirectory() && src.startsWith(dest + path.sep)) {
+      return reply(400, { ok: false, error: `cannot replace a folder that contains the source: ${from} → ${to}` });
+    }
+    if (destStat) {
+      if (!overwrite) {
+        return reply(409, { ok: false, error: `already exists: ${to} (send overwrite: true to replace it)` });
+      }
+      if (destStat.isDirectory() !== srcStat.isDirectory()) {
+        return reply(409, { ok: false, error: `cannot replace a ${destStat.isDirectory() ? "folder" : "file"} with a ${srcStat.isDirectory() ? "folder" : "file"}: ${to}` });
+      }
+      await fs.rm(dest, { recursive: true, force: true });
+    }
+
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.rename(src, dest);
+    return reply(200, { ok: true, from: toRel(src), to: toRel(dest), type: srcStat.isDirectory() ? "folder" : "file" });
+  });
 });
