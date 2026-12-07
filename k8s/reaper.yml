@@ -1,0 +1,69 @@
+# Preview pod reaper: every minute, delete workshop pods idle for 15+ minutes.
+# Own ServiceAccount with the least it needs (list pods, delete pods/services).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: preview-reaper
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preview-reaper
+  namespace: default
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preview-reaper
+  namespace: default
+subjects:
+  - kind: ServiceAccount
+    name: preview-reaper
+    namespace: default
+roleRef:
+  kind: Role
+  name: preview-reaper
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: preview-reaper
+  namespace: default
+spec:
+  schedule: "*/1 * * * *"        # cron's smallest step is 1 minute
+  concurrencyPolicy: Forbid        # never two reapers at once
+  startingDeadlineSeconds: 60
+  successfulJobsHistoryLimit: 5      # keep logs of recent runs (demo + debugging)
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 50
+      template:
+        spec:
+          serviceAccountName: preview-reaper
+          restartPolicy: Never
+          containers:
+            - name: reaper
+              image: reaper
+              imagePullPolicy: IfNotPresent
+              env:
+                - { name: REDIS_URL, value: "redis://redis:6379" }
+                - { name: K8S_NAMESPACE, value: "default" }
+                - { name: IDLE_SECONDS, value: "900" }
+                - { name: GRACE_SECONDS, value: "120" }
+                # Turn on only after the router records activity, otherwise every
+                # pod looks like an orphan and is deleted after GRACE_SECONDS.
+                - { name: REAP_ORPHANS, value: "false" }
+              resources:
+                requests: { cpu: 20m, memory: 64Mi }
+                limits: { cpu: 200m, memory: 128Mi }

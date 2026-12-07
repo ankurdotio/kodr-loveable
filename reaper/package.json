@@ -1,0 +1,14 @@
+{
+  "name": "@kodr/reaper",
+  "private": true,
+  "type": "module",
+  "description": "Deletes idle preview pods using the Redis activity leaderboard",
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@kubernetes/client-node": "^2.0.2",
+    "ioredis": "^5.4.1"
+  }
+}
