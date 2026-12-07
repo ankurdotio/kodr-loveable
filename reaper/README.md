@@ -1,5 +1,7 @@
 # Preview pod reaper (Redis auto-delete)
 
+> Full file-by-file and function-by-function explanation: [CODE_WALKTHROUGH.md](CODE_WALKTHROUGH.md)
+
 Deletes `workshop-pod-<projectId>` + `workshop-service-<projectId>` when a project has had
 no activity for 15 minutes. No AWS needed: Redis and the reaper both run in the cluster.
 
