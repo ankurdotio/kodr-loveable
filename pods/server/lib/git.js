@@ -31,10 +31,18 @@ export async function git(...args) {
   return stdout.trim();
 }
 
-// Clone a bundle into the project folder (runs outside PROJECT_DIR, which doesn't exist yet).
+// Clone a bundle into the project folder.
+// Clone into PROJECT_DIR.tmp first and rename only when it is complete: if the container dies
+// mid-clone, the next start finds no PROJECT_DIR/.git and simply clones again, instead of
+// trusting a half-written repo that looks complete.
 export async function cloneFromBundle() {
-  await execFileP("git", ["clone", "--quiet", BUNDLE, PROJECT_DIR], { env: GIT_ENV });
-  await git("remote", "remove", "origin"); // origin pointed at the bundle file; not needed
+  const tmp = `${PROJECT_DIR}.tmp`;
+  await fs.rm(tmp, { recursive: true, force: true }); // leftover from an earlier crash
+  await execFileP("git", ["clone", "--quiet", BUNDLE, tmp], { env: GIT_ENV });
+  // origin pointed at the bundle file; not needed
+  await execFileP("git", ["remote", "remove", "origin"], { cwd: tmp, env: GIT_ENV });
+  await fs.rm(PROJECT_DIR, { recursive: true, force: true }); // anything left without a .git
+  await fs.rename(tmp, PROJECT_DIR); // atomic on the same volume
 }
 
 // Pack the whole repo (all branches + full history) into ONE file.
