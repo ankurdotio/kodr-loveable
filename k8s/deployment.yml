@@ -62,6 +62,11 @@ spec:
               secretKeyRef:
                 name: router-server-secret
                 key: PREVIEW_COOKIE_DOMAIN
+          - name: ALLOWED_ORIGINS
+            valueFrom:
+              secretKeyRef:
+                name: router-server-secret
+                key: FS_ALLOWED_ORIGINS
           
         ports:
         - containerPort:  3000

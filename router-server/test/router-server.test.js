@@ -358,7 +358,7 @@ describe("router-server HTTP & WebSocket integration", () => {
         assert.equal(payload.customHeader, "preview-check");
         assert.equal(
             resolvedK8sTargets.at(-1),
-            `http://${PROJECT_ID}-service.default.svc.cluster.local:80`
+            `http://workshop-service-${PROJECT_ID}.default.svc.cluster.local:80`
         );
     });
 
@@ -388,7 +388,7 @@ describe("router-server HTTP & WebSocket integration", () => {
         assert.equal(payload.authorizationHeader, null);
         assert.equal(
             resolvedK8sTargets.at(-1),
-            `http://${PROJECT_ID}-service.default.svc.cluster.local:8357`
+            `http://workshop-service-${PROJECT_ID}.default.svc.cluster.local:8357`
         );
     });
 
@@ -551,10 +551,10 @@ describe("router-server HTTP & WebSocket integration", () => {
         assert.equal(bWs.payload.upstream, "project-b:mini-http-fs");
         assert.equal(bWs.payload.echo, "hello-b");
 
-        assert.ok(resolvedK8sTargets.includes(`http://${PROJECT_ID}-service.default.svc.cluster.local:80`));
-        assert.ok(resolvedK8sTargets.includes(`http://${SECOND_PROJECT_ID}-service.default.svc.cluster.local:80`));
-        assert.ok(resolvedK8sTargets.includes(`http://${PROJECT_ID}-service.default.svc.cluster.local:8357`));
-        assert.ok(resolvedK8sTargets.includes(`http://${SECOND_PROJECT_ID}-service.default.svc.cluster.local:8357`));
+        assert.ok(resolvedK8sTargets.includes(`http://workshop-service-${PROJECT_ID}.default.svc.cluster.local:80`));
+        assert.ok(resolvedK8sTargets.includes(`http://workshop-service-${SECOND_PROJECT_ID}.default.svc.cluster.local:80`));
+        assert.ok(resolvedK8sTargets.includes(`http://workshop-service-${PROJECT_ID}.default.svc.cluster.local:8357`));
+        assert.ok(resolvedK8sTargets.includes(`http://workshop-service-${SECOND_PROJECT_ID}.default.svc.cluster.local:8357`));
     });
 
     it("rejects WebSocket upgrades for invalid domains with 400 Bad Request", async () => {

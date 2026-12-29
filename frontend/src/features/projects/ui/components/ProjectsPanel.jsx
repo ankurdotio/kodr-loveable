@@ -207,8 +207,14 @@ export function ProjectsPanel({ autoLoad = false }) {
           maxLength={80}
           className="flex-1 rounded-lg border border-line bg-cream/40 px-4 py-2.5 text-sm outline-none focus:border-brand"
         />
-        <button type="submit" className="btn-primary !min-h-10 px-5 text-xs" disabled={busy || name.trim().length < 2}>
-          <FolderPlus size={15} /> Create project
+        <button
+          type="submit"
+          className="btn-primary !min-h-10 px-5 text-xs"
+          disabled={busy || name.trim().length < 2}
+          aria-busy={pendingOperation === 'createNewProject'}
+          title={name.trim().length < 2 ? 'Enter a project name (at least 2 characters)' : undefined}
+        >
+          <FolderPlus size={15} /> {pendingOperation === 'createNewProject' ? 'Creating...' : 'Create project'}
         </button>
       </form>
 

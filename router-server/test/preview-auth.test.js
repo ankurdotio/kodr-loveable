@@ -72,6 +72,17 @@ describe("preview-auth service", () => {
         assert.equal(/Domain=/i.test(cookie), false);
     });
 
+    it("builds a Secure, Partitioned cookie for SameSite=None iframe previews", () => {
+        const cookie = buildPreviewCookie({
+            cookieName: "previewToken",
+            token: "abc.def.ghi",
+            maxAge: 300,
+            sameSite: "None"
+        });
+
+        assert.match(cookie, /^previewToken=abc\.def\.ghi; Path=\/; Max-Age=300; HttpOnly; SameSite=None; Secure; Partitioned$/);
+    });
+
     it("validates PREVIEW_TOKEN_SECRET in config/env.js", () => {
         const runEnv = (overrides) => execFileSync(
             process.execPath,

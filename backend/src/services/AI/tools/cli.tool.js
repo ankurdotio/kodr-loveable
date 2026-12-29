@@ -7,9 +7,9 @@ const HTTP_TIMEOUT_BUFFER_MS = 5000;
 const MAX_COMMAND_TIMEOUT_MS = 300000;
 
 const executeCommandSchema = z.object({
-  command: z.string().trim().min(1),
-  args: z.array(z.string()).default([]),
-  timeoutMs: z.number().int().positive().max(MAX_COMMAND_TIMEOUT_MS).optional(),
+  command: z.string().trim().min(1).describe('The command to execute'),
+  args: z.array(z.string()).default([]).describe('The arguments for the command'),
+  timeoutMs: z.number().int().positive().max(MAX_COMMAND_TIMEOUT_MS).optional().describe('The timeout for the command in milliseconds'),
 });
 
 const execResponseSchema = z.object({
@@ -24,10 +24,7 @@ const execResponseSchema = z.object({
 });
 
 function resolveExecUrl(projectId, options = {}) {
-  const baseUrl =
-    typeof options.resolveBaseUrl === 'function'
-      ? options.resolveBaseUrl(projectId)
-      : options.baseUrl || `https://${projectId}.fs.example.com`;
+  const baseUrl = options.baseUrl || `http://workshop-service-${projectId}:8357`;
 
   if (typeof baseUrl !== 'string' || !baseUrl.trim()) {
     throw new Error('Mini HTTP Server base URL must be a non-empty string');

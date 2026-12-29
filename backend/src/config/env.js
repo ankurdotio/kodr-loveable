@@ -30,7 +30,7 @@ if (!Number.isInteger(previewTokenTtlSeconds) || previewTokenTtlSeconds < 1 || p
 }
 
 const rawCookieDomain = process.env.PREVIEW_COOKIE_DOMAIN?.trim().toLowerCase() || null;
-if (!/^\.?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(rawCookieDomain)) {
+if (rawCookieDomain && !/^\.?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(rawCookieDomain)) {
   throw new Error('Invalid PREVIEW_COOKIE_DOMAIN');
 }
 

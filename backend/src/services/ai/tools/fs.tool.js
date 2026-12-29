@@ -3,17 +3,16 @@ import axios from "axios";
 import { directory, file, writeBatch, deleteBatch, validateServerUrl } from "../../../validators/fs.validator.js";
 
 // Supply the authorized project's mini-server URL from the backend.
-export function createFsTools({ serverUrl, token }) {
-  const endpoint = validateServerUrl(serverUrl);
+export function createFsTools({ projectId }) {
+  const endpoint = validateServerUrl(`http://workshop-service-${projectId}:8357`);
 
   async function request(method, route, { path, data }, config) {
     const url = new URL(route, endpoint);
     if (path && path !== ".") url.searchParams.set("path", path);
     const headers = { Accept: "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
     const timeout = AbortSignal.timeout(10000);
     const signal = config?.signal
-      ? AbortSignal.any([timeout, config.signal])
+      ? AbortSignal.any([ timeout, config.signal ])
       : timeout;
 
     try {
@@ -23,7 +22,7 @@ export function createFsTools({ serverUrl, token }) {
         headers,
         signal,
         maxRedirects: 0,
-        responseType: "text",
+        responseType: "json",
         validateStatus: () => true,
         data,
       });
@@ -31,7 +30,7 @@ export function createFsTools({ serverUrl, token }) {
         return JSON.stringify({ ok: false, status: response.status, path, error: response.data });
       }
       const body = response.data;
-      const result = JSON.parse(body);
+      const result = body;
       return JSON.stringify({ ok: result.ok, path, data: result });
     } catch (error) {
       if (config?.signal?.aborted) throw error;
@@ -53,17 +52,29 @@ export function createFsTools({ serverUrl, token }) {
 
   const readFile = tool(
     (input, config) => request("GET", "/api/fs/files", input, config),
-    { name: "read_file", description: "Read one text file.", schema: file }
+    {
+      name: "read_file",
+      description: "Read one text file.",
+      schema: file
+    }
   );
 
   const writeFiles = tool(
     (data, config) => request("PUT", "/api/fs/files", { data }, config),
-    { name: "write_files", description: "Write one or more complete text files. Create missing files and replace existing contents.", schema: writeBatch }
+    {
+      name: "write_files",
+      description: "Write one or more complete text files. Create missing files and replace existing contents.",
+      schema: writeBatch
+    }
   );
   const deleteFiles = tool(
     (data, config) => request("DELETE", "/api/fs/files", { data }, config),
-    { name: "delete_files", description: "Delete one or more paths. Directory deletion is recursive. Check deleted and notFound.", schema: deleteBatch }
+    {
+      name: "delete_files",
+      description: "Delete one or more paths. Directory deletion is recursive. Check deleted and notFound.",
+      schema: deleteBatch
+    }
   );
-  
-  return [listFiles, readFile, writeFiles, deleteFiles];
+
+  return [ listFiles, readFile, writeFiles, deleteFiles ];
 }

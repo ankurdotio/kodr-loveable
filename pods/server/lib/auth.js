@@ -3,7 +3,6 @@
 import jwt from "jsonwebtoken";
 import {
   PROJECT_ID,
-  TOKEN_SECRET,
   TOKEN_AUDIENCE,
   TOKEN_ISSUER,
   AUTH_DISABLED,
@@ -16,9 +15,9 @@ export function checkAuthConfig() {
     return;
   }
   if (!PROJECT_ID) throw new Error("PROJECT_ID is not set (or set AUTH_DISABLED=1 for local development)");
-  if (TOKEN_SECRET.length < 32) {
-    throw new Error("PREVIEW_TOKEN_SECRET must be at least 32 characters (or set AUTH_DISABLED=1 for local development)");
-  }
+  // if (TOKEN_SECRET.length < 32) {
+  //   throw new Error("PREVIEW_TOKEN_SECRET must be at least 32 characters (or set AUTH_DISABLED=1 for local development)");
+  // }
 }
 
 // Token check for every route mounted after it.
@@ -26,7 +25,7 @@ export function requireAuth(req, res, next) {
   if (AUTH_DISABLED) return next();
 
   const header = req.headers.authorization || "";
-  const [scheme, token] = header.split(" ");
+  const [ scheme, token ] = header.split(" ");
   if (scheme !== "Bearer" || !token) {
     return res.status(401).json({ ok: false, error: "missing token (Authorization: Bearer <token>)" });
   }

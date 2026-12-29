@@ -3,7 +3,8 @@
  * Builds the Kubernetes ClusterIP service URL for a project and target port.
  */
 export function resolveProjectTarget(projectId, namespace, port) {
-    const serviceName = `${projectId}-service`;
+    // Must match the Service name created by backend/src/services/kubernetes/pod.service.js
+    const serviceName = `workshop-service-${projectId}`;
     const serviceDNS = `${serviceName}.${namespace}.svc.cluster.local`;
 
     return `http://${serviceDNS}:${port}`;

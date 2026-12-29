@@ -76,7 +76,7 @@ describe("project-resolver", () => {
         const route = parseProjectHost(`${PROJECT_ID}.preview.example.com`, DOMAIN_ROUTES);
         assert.equal(
             resolveRouteTarget(route, CONFIG),
-            `http://${PROJECT_ID}-service.default.svc.cluster.local:80`
+            `http://workshop-service-${PROJECT_ID}.default.svc.cluster.local:80`
         );
     });
 
@@ -84,14 +84,14 @@ describe("project-resolver", () => {
         const route = parseProjectHost(`${PROJECT_ID}.fs.example.com`, DOMAIN_ROUTES);
         assert.equal(
             resolveRouteTarget(route, CONFIG),
-            `http://${PROJECT_ID}-service.default.svc.cluster.local:8357`
+            `http://workshop-service-${PROJECT_ID}.default.svc.cluster.local:8357`
         );
     });
 
     it("preserves resolveProjectTarget formatting", () => {
         assert.equal(
             resolveProjectTarget(PROJECT_ID, "apps", 8357),
-            `http://${PROJECT_ID}-service.apps.svc.cluster.local:8357`
+            `http://workshop-service-${PROJECT_ID}.apps.svc.cluster.local:8357`
         );
     });
 });

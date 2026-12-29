@@ -11,18 +11,18 @@ const instructions = new SystemMessage(
   "A successful write updates the workspace. Only claim changes were committed if a commit is confirmed."
 );
 
-export function createFsAgent({ model, serverUrl, token }) {
-  const tools = createFsTools({ serverUrl, token });
+export function createFsAgent({ model, serverUrl }) {
+  const tools = createFsTools({ projectId });
   const assistant = model.bindTools(tools);
 
   return new StateGraph(MessagesAnnotation)
     .addNode("assistant", async ({ messages }, config) => {
-      const response = await assistant.invoke([instructions, ...messages], config);
-      return { messages: [response] };
+      const response = await assistant.invoke([ instructions, ...messages ], config);
+      return { messages: [ response ] };
     })
     .addNode("tools", new ToolNode(tools))
     .addEdge(START, "assistant")
-    .addConditionalEdges("assistant", toolsCondition, ["tools", END])
+    .addConditionalEdges("assistant", toolsCondition, [ "tools", END ])
     .addEdge("tools", "assistant")
     .compile();
 }

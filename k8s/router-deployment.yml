@@ -31,10 +31,10 @@ spec:
               value: "8080"
 
             - name: PREVIEW_BASE_DOMAIN
-              value: "preview.example.com"
+              value: "preview.localhost"
 
             - name: FS_BASE_DOMAIN
-              value: "fs.example.com"
+              value: "fs.localhost"
 
             - name: K8S_NAMESPACE
               valueFrom:
@@ -56,8 +56,9 @@ spec:
             - name: PREVIEW_COOKIE_NAME
               value: "previewToken"
 
+            # Preview loads in a cross-site iframe; Lax cookies are rejected there
             - name: PREVIEW_COOKIE_SAMESITE
-              value: "Lax"
+              value: "None"
 
             - name: PREVIEW_COOKIE_SECURE
               value: "auto"

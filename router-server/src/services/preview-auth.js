@@ -50,7 +50,7 @@ export function verifyPreviewToken(token, secret) {
         throw new PreviewAuthError(401, "Invalid preview token");
     }
 
-    const [headerB64, payloadB64, sigB64] = parts;
+    const [ headerB64, payloadB64, sigB64 ] = parts;
     const header = decodeBase64UrlJson(headerB64);
     if (!header || header.alg !== "HS256" || (header.typ && header.typ !== "JWT")) {
         throw new PreviewAuthError(401, "Invalid preview token");
@@ -139,6 +139,11 @@ export function buildPreviewCookie({ cookieName, token, maxAge, sameSite = "Lax"
         attributes.push("Secure");
     }
 
+    // Cross-site iframe cookies must be partitioned (CHIPS) to survive third-party cookie blocking
+    if (sameSite === "None") {
+        attributes.push("Partitioned");
+    }
+
     return attributes.join("; ");
 }
 
@@ -148,7 +153,7 @@ function isPreviewJwt(token, secret) {
         return false;
     }
 
-    const [headerB64, payloadB64, sigB64] = parts;
+    const [ headerB64, payloadB64, sigB64 ] = parts;
     if (secret && hasValidHs256Signature(headerB64, payloadB64, sigB64, secret)) {
         return true;
     }
@@ -193,7 +198,7 @@ export function stripProxyCredentials(proxyReq, req, { cookieName = "previewToke
     const authHeader = req.headers.authorization;
     if (typeof authHeader === "string") {
         const match = /^Bearer\s+([^\s]+)$/i.exec(authHeader.trim());
-        if (match && isPreviewJwt(match[1], previewTokenSecret)) {
+        if (match && isPreviewJwt(match[ 1 ], previewTokenSecret)) {
             proxyReq.removeHeader("authorization");
         }
     }
@@ -201,7 +206,7 @@ export function stripProxyCredentials(proxyReq, req, { cookieName = "previewToke
 
 function readAuthBody(req, maxBytes = MAX_AUTH_BODY_BYTES) {
     return new Promise((resolve, reject) => {
-        const declaredLength = Number(req.headers["content-length"]);
+        const declaredLength = Number(req.headers[ "content-length" ]);
         if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
             req.pause();
             return reject(new PreviewAuthError(413, "Request body too large"));
@@ -237,7 +242,7 @@ function readAuthBody(req, maxBytes = MAX_AUTH_BODY_BYTES) {
 }
 
 function parseAuthPayload(rawBody, contentType = "") {
-    const normalizedType = contentType.split(";")[0].trim().toLowerCase();
+    const normalizedType = contentType.split(";")[ 0 ].trim().toLowerCase();
 
     if (normalizedType === "application/json") {
         let parsed;
@@ -262,8 +267,8 @@ function parseAuthPayload(rawBody, contentType = "") {
 function shouldSetSecureCookie(req, config) {
     if (config.previewCookieSecure === "true") return true;
     if (config.previewCookieSecure === "false") return false;
-    const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
-        .split(",")[0]
+    const forwardedProto = String(req.headers[ "x-forwarded-proto" ] || "")
+        .split(",")[ 0 ]
         .trim()
         .toLowerCase();
     return Boolean(req.socket?.encrypted) || forwardedProto === "https" || config.nodeEnv === "production";
@@ -292,7 +297,7 @@ function extractBearerToken(authorizationHeader) {
         return null;
     }
     const match = /^Bearer\s+([^\s]+)$/i.exec(authorizationHeader.trim());
-    return match ? match[1] : null;
+    return match ? match[ 1 ] : null;
 }
 
 function verifyProjectClaims(token, projectId, secret) {
@@ -307,6 +312,9 @@ function verifyProjectClaims(token, projectId, secret) {
  * Authorizes an incoming HTTP or WebSocket request using the preview HttpOnly cookie or Bearer token.
  */
 export function authorizeProjectRequest(req, resolved, config) {
+
+    console.log(req.headers)
+
     const cookieName = config.previewCookieName || "previewToken";
     const cookieToken = extractCookieToken(req.headers.cookie, cookieName);
     const token = cookieToken ?? extractBearerToken(req.headers.authorization);
@@ -331,7 +339,7 @@ export async function handlePreviewAuth(req, res, resolved, config, parsedUrl) {
 
     try {
         const rawBody = await readAuthBody(req, MAX_AUTH_BODY_BYTES);
-        const { token, next: bodyNext } = parseAuthPayload(rawBody, req.headers["content-type"]);
+        const { token, next: bodyNext } = parseAuthPayload(rawBody, req.headers[ "content-type" ]);
 
         const claims = verifyProjectClaims(token, resolved.projectId, config.previewTokenSecret);
 

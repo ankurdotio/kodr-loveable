@@ -112,6 +112,37 @@ describe('private preview frontend integration', () => {
     expect(storage.setItem).not.toHaveBeenCalled();
   });
 
+  it('distinguishes invalid-name and in-flight states on the create project button', async () => {
+    let resolveCreate;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(ok({ user: USER, accessToken: 'access-jwt-1' }))
+      .mockResolvedValueOnce(ok({ projects: [] }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCreate = resolve; }));
+
+    mountAt('/projects', fetchMock);
+    const interaction = userEvent.setup();
+    await screen.findByText(/No projects yet/i);
+
+    const button = screen.getByRole('button', { name: /Create project/i });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-busy', 'false');
+    expect(button).toHaveAttribute('title', 'Enter a project name (at least 2 characters)');
+
+    await interaction.type(screen.getByLabelText('Project name'), 'Demo');
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute('title');
+
+    await interaction.click(button);
+    expect(await screen.findByRole('button', { name: /Creating/i })).toHaveAttribute('aria-busy', 'true');
+
+    await act(async () => resolveCreate({
+      ok: true,
+      status: 201,
+      json: async () => ({ success: true, message: 'Project created', data: { project: { ...PROJECT, name: 'Demo' } } }),
+    }));
+    expect(await screen.findByText('Demo')).toBeInTheDocument();
+  });
+
   it('blocks preview launch and shows error when another user lacks ownership (403)', async () => {
     const submitSpy = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
 

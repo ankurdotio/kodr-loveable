@@ -12,7 +12,7 @@ spec:
 
   rules:
     # Main application / API
-    - host: app.example.com
+    - host: localhost
       http:
         paths:
           - path: /
@@ -24,7 +24,7 @@ spec:
                   number: 80
 
     # Generated project previews
-    - host: "*.preview.example.com"
+    - host: "*.preview.localhost"
       http:
         paths:
           - path: /
@@ -36,7 +36,7 @@ spec:
                   number: 80
 
     # Generated project file system APIs
-    - host: "*.fs.example.com"
+    - host: "*.fs.localhost"
       http:
         paths:
           - path: /

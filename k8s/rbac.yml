@@ -1,28 +1,41 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name:  workshop-pod-manager
-
+  name: workshop-pod-manager
+  namespace: default
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name:  workshop-pod-manager-role
+  name: workshop-pod-manager-role
+  namespace: default
 rules:
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/log", "pods/status"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+  # pod.service.js creates/deletes a Service alongside each pod
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name:  workshop-pod-manager-rolebinding
+  name: workshop-pod-manager-rolebinding
+  namespace: default
 subjects:
   - kind: ServiceAccount
-    name:  workshop-pod-manager
+    name: workshop-pod-manager
+    namespace: default
 roleRef:
   kind: Role
-  name:  workshop-pod-manager-role
+  name: workshop-pod-manager-role
   apiGroup: rbac.authorization.k8s.io
